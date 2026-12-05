@@ -15,7 +15,6 @@ import (
 
 	"github.com/jstdlee/bw2fabroker/internal/auth"
 	"github.com/jstdlee/bw2fabroker/internal/config"
-	"github.com/jstdlee/bw2fabroker/internal/notify"
 	"github.com/jstdlee/bw2fabroker/internal/vault"
 )
 
@@ -36,7 +35,7 @@ Run:
   broker restart              stop the running broker; the service manager starts it again
   broker sync                 sync the unlocked vault
   broker status               show the running broker's state
-  broker doctor               check Tailscale, ntfy, files, and the vault login
+  broker doctor               check Tailscale, email, files, and the vault login
   broker unlock-approvals     clear the wrong-password lockout
   broker init                 create a config from a terminal; start does this from .env
   broker demo                 localhost fake vault; approval page in the browser
@@ -44,7 +43,7 @@ Run:
 
 Agents call the agent HTTP API with a bearer token. GET /health on that API needs
 no token and describes setup, the CLI, and how to ask for a field. Administration
-(agents, ntfy, bind address, approval password, authenticator marks) is the
+(agents, email, bind address, approval password, authenticator marks) is the
 loopback admin panel only.
 
 Config: $BROKER_CONFIG or /etc/bw2fabroker/config.toml
@@ -71,7 +70,7 @@ func run(args []string) error {
 		}
 		return cmdInit(rest)
 	case "passwd", "ntfy", "net", "agent", "auto", "admin-token", "2fa":
-		return errors.New("that command was removed; use the loopback admin panel")
+		return errors.New("that command was removed; notification settings live in the .env BROKER_EMAIL_* names and the loopback admin panel")
 	case "start":
 		return cmdStart(rest)
 	case "demo":
@@ -171,7 +170,6 @@ func loadConfig() (*config.Config, string, error) {
 
 func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	domain := fs.String("ntfy-domain", "", "your self-hosted ntfy domain, e.g. ntfy.example.com")
 	force := fs.Bool("force", false, "overwrite an existing config")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -179,11 +177,6 @@ func cmdInit(args []string) error {
 	p := config.Path()
 	if config.Exists(p) && !*force {
 		return fmt.Errorf("%s already exists (use --force to replace it)", p)
-	}
-	if *domain != "" {
-		if err := notify.CheckOwnDomain(*domain); err != nil {
-			return err
-		}
 	}
 	key, err := auth.NewKey(32)
 	if err != nil {
@@ -194,9 +187,6 @@ func cmdInit(args []string) error {
 		return err
 	}
 	c := &config.Config{HMACKey: key, ApprovalPassword: hash}
-	if *domain != "" {
-		c.Ntfy = config.Ntfy{OwnDomain: *domain}
-	}
 	c.Defaults()
 	token := strings.TrimSpace(os.Getenv("BROKER_ADMIN_TOKEN"))
 	var adminHash string
@@ -219,11 +209,7 @@ func cmdInit(args []string) error {
 	} else {
 		fmt.Println("Using BROKER_ADMIN_TOKEN from the environment.")
 	}
-	if *domain == "" {
-		fmt.Println("No ntfy domain given: the broker runs without notifications, and approval links go to the log and the admin panel. Set ntfy in that panel when you have a server.")
-	} else {
-		fmt.Println("Set ntfy url, topic, and bearer token in that panel, and add agents there.")
-	}
+	fmt.Println("The broker runs without notifications until then: approval links go to the log and the admin panel. Set the BROKER_EMAIL_* names in the working directory .env when you have an SMTP relay.")
 	envPath, created, err := writeDotEnv(filepath.Dir(p))
 	if err != nil {
 		return fmt.Errorf("credential file: %w", err)

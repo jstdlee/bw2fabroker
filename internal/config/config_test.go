@@ -11,7 +11,7 @@ import (
 
 func TestSaveLoadMode(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.toml")
-	c := &Config{HMACKey: strings.Repeat("ab", 32), ApprovalPassword: "$argon2id$x", Ntfy: Ntfy{OwnDomain: "ntfy.example.com"}}
+	c := &Config{HMACKey: strings.Repeat("ab", 32), ApprovalPassword: "$argon2id$x", Email: Email{Host: "smtp.example.com"}}
 	c.Defaults()
 	if err := Save(p, c); err != nil {
 		t.Fatal(err)
@@ -21,7 +21,7 @@ func TestSaveLoadMode(t *testing.T) {
 		t.Fatalf("mode %v", st.Mode().Perm())
 	}
 	got, err := Load(p)
-	if err != nil || got.Ntfy.OwnDomain != "ntfy.example.com" {
+	if err != nil || got.Email.Host != "smtp.example.com" {
 		t.Fatalf("load: %v %+v", err, got)
 	}
 	if err := got.Validate(); err != nil {
@@ -99,5 +99,51 @@ func TestAdminTokenIsNotAgentToken(t *testing.T) {
 	t.Setenv("BROKER_ADMIN_TOKEN", shared)
 	if _, err := ApplyEnv(c); err == nil {
 		t.Fatal("BROKER_ADMIN_TOKEN matching an agent accepted")
+	}
+}
+
+// TestApplyEnvEmail checks the BROKER_EMAIL_* block: every name binds to its field,
+// a bad port is an error, a bad TLS mode is refused at bind time, and the password
+// falls back to its _FILE form.
+func TestApplyEnvEmail(t *testing.T) {
+	for _, k := range []string{"BROKER_EMAIL_HOST", "BROKER_EMAIL_PORT", "BROKER_EMAIL_USERNAME",
+		"BROKER_EMAIL_PASSWORD", "BROKER_EMAIL_PASSWORD_FILE", "BROKER_EMAIL_FROM",
+		"BROKER_EMAIL_TO", "BROKER_EMAIL_TLS_MODE"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	c := &Config{HMACKey: strings.Repeat("ab", 32), ApprovalPassword: "$argon2id$x"}
+	c.Defaults()
+	t.Setenv("BROKER_EMAIL_HOST", "smtp.example.com")
+	t.Setenv("BROKER_EMAIL_PORT", "465")
+	t.Setenv("BROKER_EMAIL_USERNAME", "broker")
+	t.Setenv("BROKER_EMAIL_FROM", "broker@example.com")
+	t.Setenv("BROKER_EMAIL_TO", "owner@example.com")
+	changed, err := ApplyEnv(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || c.Email.Host != "smtp.example.com" || c.Email.Port != 465 || c.Email.Username != "broker" {
+		t.Fatalf("email settings did not bind: %+v", c.Email)
+	}
+	// A partly filled environment is accepted here; completeness is the notifier's rule.
+	if c.Email.Password != "" || c.Email.TLSMode != "" {
+		t.Fatalf("unexpected values: %+v", c.Email)
+	}
+	t.Setenv("BROKER_EMAIL_PORT", "not-a-port")
+	if _, err := ApplyEnv(c); err == nil {
+		t.Fatal("bad BROKER_EMAIL_PORT accepted")
+	}
+	t.Setenv("BROKER_EMAIL_PORT", "587")
+	t.Setenv("BROKER_EMAIL_TLS_MODE", "ssl")
+	if _, err := ApplyEnv(c); err == nil {
+		t.Fatal("bad BROKER_EMAIL_TLS_MODE accepted")
+	}
+	t.Setenv("BROKER_EMAIL_TLS_MODE", "none")
+	if _, err := ApplyEnv(c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Email.TLSMode != "none" {
+		t.Fatalf("TLS mode did not bind: %+v", c.Email)
 	}
 }

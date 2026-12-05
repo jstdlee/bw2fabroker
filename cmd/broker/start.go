@@ -85,19 +85,21 @@ func cmdStart(args []string) error {
 	st0, _ := os.Stat(cfgPath)
 	holder := &configHolder{path: cfgPath, cfg: cfg, mtime: st0.ModTime(), log: log}
 
-	n, err := notify.FromConfig(cfg.Ntfy.URL, cfg.Ntfy.OwnDomain, cfg.Ntfy.Topic, cfg.Ntfy.Token)
+	n, err := notify.FromEmailConfig(cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
 	if err != nil {
-		return fmt.Errorf("ntfy config: %w", err)
+		return fmt.Errorf("email config: %w", err)
 	}
 	var notifier notify.Notifier
 	if n == nil {
 		log.Warn("no notification channel is configured; approval links go to the log and the admin panel")
 	} else {
-		actx, acancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err = n.RequireAuth(actx)
-		acancel()
+		// A third-party relay being down must not keep the broker from booting, so a
+		// failed probe is a loud warning, not a fatal start. Config errors above are fatal.
+		pctx, pcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = n.Probe(pctx)
+		pcancel()
 		if err != nil {
-			return fmt.Errorf("ntfy: %w", err)
+			log.Warn("email relay did not answer the probe; mail may fail until it is back", slog.String("error", err.Error()))
 		}
 		notifier = n
 	}
@@ -213,7 +215,7 @@ func cmdStart(args []string) error {
 		go healthLoop(ctx, srv, n, bw, HealthCheckEvery, log)
 	}
 	if mode == "lan" {
-		go push(notify.Message{Title: "bw2fabroker is on the LAN", Body: "The approval page is bound to " + addr.String() + ". Any device on this network can open it. Approval still requires the approval password.", Priority: 4, Tags: []string{"warning"}})
+		go push(notify.Message{Title: "bw2fabroker is on the LAN", Body: "The approval page is bound to " + addr.String() + ". Any device on this network can open it. Approval still requires the approval password."})
 	}
 
 	<-ctx.Done()
@@ -374,15 +376,15 @@ func manageApprover(ctx context.Context, srv *api.Server, holder *configHolder, 
 	}
 }
 
-// HealthCheckEvery is how often the periodic ntfy/vault health check runs.
+// HealthCheckEvery is how often the periodic email/vault health check runs.
 const HealthCheckEvery = 4 * time.Hour
 
-// healthLoop re-checks ntfy and the vault every `every`. A check that passes stays silent: the
-// ntfy probe asks the server not to deliver it, and nothing is pushed. When a check turns
-// failing after a passing one, ONE attention push goes out; a check that keeps failing pushes
-// nothing more, and recovery is recorded without a push. Every result is logged as an audit
-// event and shown on the admin panel's ntfy card.
-func healthLoop(ctx context.Context, srv *api.Server, n *notify.Ntfy, bw *vault.BW, every time.Duration, log *slog.Logger) {
+// healthLoop re-checks the email relay and the vault every `every`. A check that passes stays
+// silent: the relay probe sends no message. When a check turns failing after a passing one, ONE
+// attention message goes out; a check that keeps failing sends nothing more, and recovery is
+// recorded without a send. Every result is logged as an audit event and shown on the admin
+// panel's notify card.
+func healthLoop(ctx context.Context, srv *api.Server, n *notify.Email, bw *vault.BW, every time.Duration, log *slog.Logger) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	var w api.HealthWatch
@@ -392,48 +394,48 @@ func healthLoop(ctx context.Context, srv *api.Server, n *notify.Ntfy, bw *vault.
 			return
 		case <-t.C:
 		}
-		fail := checkHealthOnce(n, bw, func(ok bool, err error) { srv.NoteNtfy(ok, "health check", err) }, log)
+		fail := checkHealthOnce(n, bw, func(ok bool, err error) { srv.NoteNotify(ok, "health check", err) }, log)
 		if m := w.Tick(fail); m != nil {
-			// When ntfy itself is the failing part this send fails too; we still attempt it,
-			// and log the failure. Mirrors api.Server.push's best-effort shape.
+			// When the relay itself is the failing part this send fails too; we still attempt
+			// it, and log the failure. Mirrors api.Server.push's best-effort shape.
 			go func(m notify.Message) {
 				pctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				if err := srv.Notifier.Send(pctx, m); err != nil {
-					log.Warn("ntfy send failed", slog.String("error", err.Error()))
-					srv.NoteNtfy(false, m.Title, err)
+					log.Warn("notify send failed", slog.String("error", err.Error()))
+					srv.NoteNotify(false, m.Title, err)
 				}
 			}(*m)
 		}
 	}
 }
 
-// ntfyProber and vaultStater are the parts of the real Ntfy and BW a health check needs. Tests
-// stand in with fakes.
-type ntfyProber interface {
-	RequireAuth(ctx context.Context) error
+// emailProber and vaultStater are the parts of the real Email and BW a health check needs.
+// Tests stand in with fakes.
+type emailProber interface {
+	Probe(ctx context.Context) error
 }
 
 type vaultStater interface {
 	Status(ctx context.Context) (string, error)
 }
 
-// checkHealthOnce runs one check: the ntfy probes and the vault's `bw status`. Both probes carry
+// checkHealthOnce runs one check: the relay probe and the vault's `bw status`. Both probes carry
 // their own short timeout, so a check finishes even when the start context is shutting down. It
 // records both outcomes (note) and the audit log, and returns what failed — "" when everything
 // is fine.
-func checkHealthOnce(n ntfyProber, bw vaultStater, note func(ok bool, err error), log *slog.Logger) string {
+func checkHealthOnce(n emailProber, bw vaultStater, note func(ok bool, err error), log *slog.Logger) string {
 	var parts []string
 	if n != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := n.RequireAuth(cctx)
+		err := n.Probe(cctx)
 		cancel()
 		note(err == nil, err)
 		if err != nil {
-			log.Info("audit", slog.String("event", "ntfy_check"), slog.Bool("ok", false), slog.String("error", err.Error()))
-			parts = append(parts, "ntfy unreadable: "+err.Error())
+			log.Info("audit", slog.String("event", "notify_check"), slog.Bool("ok", false), slog.String("error", err.Error()))
+			parts = append(parts, "notify probe failed: "+err.Error())
 		} else {
-			log.Info("audit", slog.String("event", "ntfy_check"), slog.Bool("ok", true))
+			log.Info("audit", slog.String("event", "notify_check"), slog.Bool("ok", true))
 		}
 	}
 	if bw != nil {

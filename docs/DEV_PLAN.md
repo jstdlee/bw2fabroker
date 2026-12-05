@@ -1,7 +1,7 @@
 # bw2fabroker: development plan
 
 Status: v4, **implemented** (milestones 1–5; see "Implementation notes" at the end). It records the owner's decisions of 2026-11-07: Tailscale required but no device check,
-own-domain ntfy enforced by the broker, and a strict response contract for agents with a matching
+SMTP email notifications through an operator-chosen relay, and a strict response contract for agents with a matching
 agent skill. Older versions are in git history. Part 2 lists the review findings; Part 1 already
 includes the fixes, marked **[R#]**.
 Date: 2026-11-07
@@ -15,8 +15,8 @@ Date: 2026-11-07
 - Broker runs `bw serve` on localhost. → **Changed**: `bw serve` has no authentication, so any local
   process could read the whole vault without approval. The broker runs `bw get` per request (§8).
 - Per-item policy "auto" or "ask". → Changed: unmarked items are auto; authenticator-marked items ask. `totp` always asks (§6).
-- Push to the phone, then approve. → ntfy on your own domain, approval password on a tailnet page
-  (§5, §7).
+- Push to the phone, then approve. → approval email through an SMTP relay, approval password on a
+  tailnet page (§5, §7).
 - Short expiry and a log of every request. → 120 s, one secret per approval, JSON audit log (§9).
 - Separate Bitwarden account for agents, seeing only one collection. → Required (§8).
 - `bw get totp` is critical. → `totp` always asks (§6).
@@ -27,16 +27,16 @@ Date: 2026-11-07
 
 ### 1. Summary
 
-A small Go service. An agent asks for one field of one Bitwarden item. The broker posts a push to
-your own ntfy server. You open the link on your iPhone over the tailnet, read the request, and type
-your approval password. The broker reads the field with `bw` and returns it to the agent once.
+A small Go service. An agent asks for one field of one Bitwarden item. The broker sends an
+approval email through your SMTP relay. You open the link on your iPhone over the tailnet, read the
+request, and type your approval password. The broker reads the field with `bw` and returns it to the agent once.
 
 The broker keeps no database. Pending requests live in memory only.
 
 ### 2. Rules
 
 - One approval = one secret. No grants. No deny rules.
-- Two factors: the **approval link** (sent only to your ntfy topic, signed, expires in 120 s) and
+- Two factors: the **approval link** (sent only to your mailbox, signed, expires in 120 s) and
   your **approval password**. The page is reachable only on the tailnet. There is no check of which
   tailnet device opens it (owner decision; see accepted risks).
 - Single user. No sessions and no bearer keys on the approver side. The password is sent with each
@@ -147,33 +147,32 @@ fixed codes) and turns anything else into `rejected` / `internal_error`:
 - The **`totp` field is never auto**, even on an unmarked item **[R16]**.
 - A saved `auto` rule does not grant or deny access. It stays in the file so old configs still load.
 
-### 7. Notification: own ntfy domain only **[R20]**
+### 7. Notification: one named SMTP relay only **[R20]**
 
-- The admin panel saves the ntfy URL, topic, and bearer token. Notifications are optional: with all
-  four fields empty the broker runs, and approval links go to the log and the admin panel.
-- The broker **enforces** the domain, when that is saved and before every send:
-  - scheme must be `https`;
-  - host must equal the configured own domain (`ntfy.own_domain` in the config);
-  - host must not be `ntfy.sh` or any subdomain of it;
-  - HTTP redirects are **not** followed, so a redirect cannot move the push to another host;
+- The admin panel saves the relay host, port, credentials, from address, and recipients. The
+  encryption mode (`email.tls_mode`) and the credentials come from `.env` (`BROKER_EMAIL_*`).
+  Notifications are optional: with all six fields empty the broker runs, and approval links go to
+  the log and the admin panel.
+- The broker **enforces** the relay settings, when they are saved and before every send:
+  - host must be a plain DNS name: no scheme, no port, no path, no credentials, and no IP literal;
+  - every recipient parses as a mail address;
+  - `tls_mode` empty means automatic: implicit TLS on port 465, mandatory STARTTLS on any other
+    port; `none` is plaintext and only allowed when written explicitly (the LAN-relay escape
+    hatch);
   - normal TLS certificate checks; no "skip verify" option.
-- If the check fails, the broker does not send, and the request ends `rejected` / `locked`.
-- `broker start` and `broker doctor` refuse to run with a partly filled ntfy config, and they probe
-  it before serving: an anonymous publish and an anonymous read must both be refused, and the
-  configured bearer token must publish. A topic that answers without a token is refused. The
-  probes are asked to stay off the phone (Firebase off), so a passing check pushes nothing.
-- Every 4 hours the broker re-runs the probes and `bw status`. A check that passes stays silent;
-  when a check starts failing one attention push goes out, and a check that keeps failing stays
-  quiet. Each result is logged as an audit event and lands on the admin panel's ntfy card.
-- Publisher exclusivity belongs to the ntfy ACL, not to the broker: `deploy/ntfy/provision.sh`
-  creates the broker user with **write-only** on the topic, the phone's user with **read-only**
-  (ntfy applies the most specific rule, so a wider `*` grant does not re-open the topic), and an
-  explicit deny for anonymous clients. It then verifies each rule with real requests. The panel's
-  **Send a test notification** re-runs the startup probes and delivers one push; doctor warns when
-  the broker token can read, which it never needs to.
-- The push holds the agent name, the item name, and the link
-  `http://<broker tailnet IP or MagicDNS name>:<port>/a/<token>`. What the ntfy server does after it
-  receives the push is outside the broker (owner decision).
+- If the relay refuses a step, the broker does not deliver, and the request ends `rejected` /
+  `locked`.
+- `broker start` probes the relay with a 10 s budget; a relay being down is a loud warning, not a
+  failed start (a third-party relay must not keep the broker from booting). A partly filled
+  config is still refused. `broker doctor` runs the same probe.
+- Every 4 hours the broker re-runs the relay probe and `bw status`. A check that passes stays
+  silent (the probe sends no message); when a check starts failing one attention message goes
+  out, and a check that keeps failing stays quiet. Each result is logged as an audit event and
+  lands on the admin panel's notify card.
+- The email holds the agent name, the item name, the reason, and the link
+  `http://<broker tailnet IP or MagicDNS name>:<port>/a/<token>`. What the relay and the mailbox do
+  with it is outside the broker (owner decision). The page still needs the approval password, so a
+  read mailbox alone releases nothing.
 
 ### 8. Vault
 
@@ -240,7 +239,8 @@ The broker CLI does not administer the broker. `broker init` writes the config, 
 password, the HMAC key, and a loopback admin token (printed once, `admin.server` = `127.0.0.1:8788`).
 `broker start`, `unlock`, `unlock-approvals`, `status`, and `doctor` are the only other commands.
 
-The panel, and only the panel, changes the approval password, ntfy settings, bind address, agent
+The panel, and only the panel, changes the approval password, notification settings, bind address,
+agent
 HTTP listen address, agents, and authenticator enrollment, and resumes a suspended agent.
 It does not run arbitrary `bw` commands. It answers only on loopback. The admin token is not an
 agent access token.
@@ -273,7 +273,7 @@ internal/config/
 internal/contract/   request/response types, validation, fixed codes (§4)
 internal/api/        agent listener (/v1) and approver listener (/a)
 internal/vault/      bw adapter
-internal/notify/     ntfy with own-domain enforcement
+internal/notify/     SMTP email notifier with relay-name enforcement
 internal/pending/    in-memory map, expiry, wake-up of waiters
 internal/auth/       argon2id, HMAC links, agent tokens, lockouts
 internal/tailscale/  preflight
@@ -286,7 +286,7 @@ deploy/              systemd unit, sysusers.d, docker compose
 1. Contract package (§4), Tailscale preflight, vault adapter, pending map, agent API, `broker-get`,
    auto/ask with the `totp` rule. Test with `curl`.
 2. Approval page, signed link, password check, lockouts.
-3. ntfy with own-domain enforcement.
+3. Email notification over one named SMTP relay.
 4. Admin CLI, `doctor`, app mode, Docker mode, agent skill.
 5. Tests (§16).
 
@@ -300,8 +300,9 @@ deploy/              systemd unit, sysusers.d, docker compose
 - `notes` and attachments cannot be requested. A value over 4 KB or with control characters ends
   `value_too_large`.
 - `broker-get` prints one JSON line and the right exit code; `--env` never prints the value.
-- **ntfy**: `set` refuses `http://`, `ntfy.sh`, `x.ntfy.sh`, and any host other than the own domain;
-  a redirect from the own domain is not followed; a bad config stops `start`.
+- **email**: `set` refuses a host that is not a plain DNS name (scheme, port, path, credentials, IP
+  literal), recipients that do not parse, an unknown `tls_mode`, and a partly filled config; the
+  STARTTLS mode refuses a relay that does not offer STARTTLS.
 - Timeout → `denied` / `expired` at 120 s; late waiters still get the final status.
 - Double approve: the second fails; the value is delivered once.
 - Wrong password ×3 denies; ×10 across requests locks approvals.
@@ -349,9 +350,9 @@ service setup, Bitwarden Secrets Manager.
 - **R16. TOTP via auto.** Fix: `totp` always asks.
 - **R17. Docker access is root.** Fix: documented; `doctor` warns.
 - **R18. Tailscale down.** Fix: fail closed; preflight; re-check every 30 s.
-- **R20. ntfy domain.** A typo, a default, or an HTTP redirect could send approval links to a public
-  ntfy server, where anyone who guesses the topic can read them. Fix: own-domain check at `set` and
-  before every send, https only, no redirects.
+- **R20. Relay name.** A typo, a default, or a downgrade to plaintext could send approval links to
+  a relay the owner did not choose. Fix: host must be a plain DNS name checked at `set` and before
+  every send; TLS is automatic and mandatory unless `none` is written explicitly.
 - **R21. The skill is guidance, not a control.** An agent can ignore it. Fix: everything the skill
   says that matters for safety is also enforced by the broker (§4); the skill only reduces failed
   requests.
@@ -368,8 +369,8 @@ service setup, Bitwarden Secrets Manager.
 
 - **R1 (device check).** v3 checked that approvals came from the phone's tailnet node. Dropped.
   Remaining risk: any tailnet device that has the approval link and the password can approve. The
-  link reaches only your ntfy topic, and the agent never sees it.
-- **R8 (iOS push details).** The ntfy server's own setup is outside the broker.
+  link reaches only your mailbox, and the agent never sees it.
+- **R8 (delivery details).** The relay's and the mailbox's own setup is outside the broker.
 
 ### Accepted risks
 
@@ -377,7 +378,7 @@ service setup, Bitwarden Secrets Manager.
 - After `--env` release, any process of the agent's user can read the child's environment while it
   runs.
 - Approving without reading the page defeats the broker.
-- Anyone who reads your ntfy topic and knows the password, from any tailnet device, can approve.
+- Anyone who reads your mailbox and knows the password, from any tailnet device, can approve.
 
 ## Part 3: Decisions
 
@@ -385,7 +386,7 @@ service setup, Bitwarden Secrets Manager.
 |---|---|---|
 | 1 | Tailscale | Required; preflight checks it is installed and connected. No device check. No `tailscale serve`. (§10) |
 | 2 | `auto` items | Broker config by item id only; never `totp`. (§6) |
-| 3 | Notification | iPhone; self-hosted ntfy on your own domain, enforced by the broker. (§7) |
+| 3 | Notification | Phone; approval email through one named SMTP relay, enforced by the broker. (§7) |
 | 4 | Agent responses | Fixed contract: `request_id`, `status`, `code`, `value`; everything else rejected. (§4) |
 | 5 | Agent guidance | `skills/bw-broker/SKILL.md`. (§13) |
 | 6 | Deployment | App mode or Docker; same machine or remote agent. (§11) |
@@ -398,10 +399,12 @@ No open questions block milestone 1.
 ### Done
 
 - The server commands are `init`, `start`, `demo`, `unlock`, `unlock-approvals`, `status`,
-  `doctor`, and `version`. `passwd`, `ntfy`, `net`, `agent`, `auto`, `admin-token`, and `2fa`
+  `doctor`, and `version`. `passwd`, `ntfy` (now pointing at the email settings), `net`, `agent`,
+  `auto`, `admin-token`, and `2fa`
   exit with an error and do not change anything.
 - Administration is the loopback panel at `127.0.0.1:8788/admin`. It sets the approval password,
-  the approver bind, the agent HTTP listen address, ntfy, agents (add, remove, resume), auto
+  the approver bind, the agent HTTP listen address, the notification relay, agents (add, remove,
+  resume), auto
   rules, authenticator enrollment and item tags, a name-only vault search, and admin-token
   rotation. It does not run arbitrary `bw` commands.
 - The panel opens with the state of every dependency (vault, notifications, Tailscale, approval
@@ -413,8 +416,8 @@ No open questions block milestone 1.
 - The pages share one design: system font, light and dark, cards and rows, no colour-only state.
   The approval page is phone-first: the request facts, the reason, the countdown, one big
   Approve button and one Deny button.
-- The ntfy push carries the item name, the field, the agent name, and the reason, and has one
-  action button that opens the request.
+- The approval email carries the item name, the field, the agent name, the reason, and the link
+  that opens the request. The page still needs the approval password.
 - Agents call HTTP with a bearer token. There is no agent unix socket. A config where the admin
   token hash equals an agent token hash is refused, and each API rejects the other token.
 - The running broker reloads the config file when the panel writes it. A broken file keeps the
@@ -442,7 +445,7 @@ No open questions block milestone 1.
   password, or the approval password. The test refuses to run if that would touch a production
   `data.json`. CI runs this job.
 - `go test ./...` covers the contract, the handlers (including approve-once, expiry, lockout,
-  separate listeners, and a forged link), admin and agent token separation, the ntfy domain
+  separate listeners, and a forged link), admin and agent token separation, the email relay
   checks, `broker-get` exit codes, and `--env` redacting the value. The vault adapter test reads
   notes, card, identity, and an attachment from a fake `bw`.
 - The MCP protocol lives in `internal/mcpserver`, transport independent. `broker-mcp` serves it on

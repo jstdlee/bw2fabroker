@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"fmt"
 	"html/template"
 	"net"
 	"net/http"
@@ -116,15 +117,17 @@ var adminPage = template.Must(template.New("admin").Parse(`<!doctype html>
 <h2>Notifications</h2>
 <div class="card">
 <div class="row stack">
-<div class="t">ntfy</div>
-<div class="d">Your own ntfy server. The broker refuses ntfy.sh and plain http, and the topic must reject requests with no bearer token. Leave every field empty to run without notifications; approval links then appear in the log and under “Waiting”.</div>
-<form class="f" method="post" action="/admin/ntfy">
-<input name="url" value="{{.NtfyURL}}" placeholder="https://ntfy.example.com" autocomplete="off">
-<input name="domain" value="{{.Domain}}" placeholder="ntfy.example.com" autocomplete="off">
-<input name="topic" value="{{.Topic}}" placeholder="bw-approvals" autocomplete="off">
-<input name="token" type="password" placeholder="unchanged" autocomplete="off">
+<div class="t">Email</div>
+<div class="d">Your SMTP relay. The approval mail goes from the from address to the recipients. Leave every field empty to run without notifications; approval links then appear in the log and under “Waiting”. The encryption mode is set in .env (BROKER_EMAIL_TLS_MODE): tls, starttls, or none.</div>
+<form class="f" method="post" action="/admin/notify">
+<input name="host" value="{{.EmailHost}}" placeholder="smtp.example.com" autocomplete="off">
+<input name="port" value="{{.EmailPort}}" inputmode="numeric" placeholder="465" autocomplete="off">
+<input name="username" value="{{.EmailUsername}}" placeholder="you@example.com" autocomplete="off">
+<input name="password" type="password" placeholder="unchanged" autocomplete="off">
+<input name="from" value="{{.EmailFrom}}" placeholder="broker@example.com" autocomplete="off">
+<input name="to" value="{{.EmailTo}}" placeholder="you@example.com" autocomplete="off">
 <button class="primary" type="submit">Save notifications</button></form>
-<form class="inline" method="post" action="/admin/ntfy/test"><button class="quiet" type="submit">Send a test notification</button></form>
+<form class="inline" method="post" action="/admin/notify/test"><button class="quiet" type="submit">Send a test notification</button></form>
 </div>
 </div>
 
@@ -229,17 +232,18 @@ type adminPending struct {
 }
 
 type adminView struct {
-	Login                                                                                                   bool
-	Mode, Host, Public, NtfyURL, Domain, Topic, Notice, NoticeKind, Secret, Query, AgentListen, VaultServer string
-	Version                                                                                                 string
-	Port                                                                                                    int
-	LAN, Unlocked                                                                                           bool
-	Health                                                                                                  []Health
-	Agents                                                                                                  []string
-	Pending                                                                                                 []adminPending
-	Rules                                                                                                   []config.AutoRule
-	TwoFA                                                                                                   []string
-	Items                                                                                                   []adminItem
+	Login                                                            bool
+	Mode, Host, Public, EmailHost, EmailUsername, EmailFrom, EmailTo string
+	Notice, NoticeKind, Secret, Query, AgentListen, VaultServer      string
+	Version                                                          string
+	Port, EmailPort                                                  int
+	LAN, Unlocked                                                    bool
+	Health                                                           []Health
+	Agents                                                           []string
+	Pending                                                          []adminPending
+	Rules                                                            []config.AutoRule
+	TwoFA                                                            []string
+	Items                                                            []adminItem
 }
 
 type adminItem struct {
@@ -264,8 +268,8 @@ func (s *Server) AdminHandler() http.Handler {
 		switch {
 		case r.Method == http.MethodGet && (r.URL.Path == "/admin" || r.URL.Path == "/admin/" || r.URL.Path == "/admin/search"):
 			s.adminHome(w, r, "", "")
-		case r.Method == http.MethodPost && r.URL.Path == "/admin/test/ntfy":
-			s.adminTest(w, r, "ntfy")
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/test/notify":
+			s.adminTest(w, r, "notify")
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/test/tailscale":
 			s.adminTest(w, r, "tailscale")
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/test/vault":
@@ -274,10 +278,10 @@ func (s *Server) AdminHandler() http.Handler {
 			s.adminUnlock(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/bind":
 			s.adminBind(w, r)
-		case r.Method == http.MethodPost && r.URL.Path == "/admin/ntfy":
-			s.adminNtfy(w, r)
-		case r.Method == http.MethodPost && r.URL.Path == "/admin/ntfy/test":
-			s.adminNtfyTest(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/notify":
+			s.adminNotify(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/notify/test":
+			s.adminNotifyTest(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/agent/add":
 			s.adminAgentAdd(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/agent/remove":
@@ -358,7 +362,7 @@ func (s *Server) adminHome(w http.ResponseWriter, r *http.Request, notice, kind 
 	cfg := s.Config()
 	v := adminView{
 		Mode: s.BindMode(), Host: cfg.Approver.BindHost, Public: cfg.Approver.PublicHost,
-		Port: cfg.Approver.Port, NtfyURL: cfg.Ntfy.URL, Domain: cfg.Ntfy.OwnDomain, Topic: cfg.Ntfy.Topic,
+		Port: cfg.Approver.Port, EmailHost: cfg.Email.Host, EmailPort: cfg.Email.Port, EmailUsername: cfg.Email.Username, EmailFrom: cfg.Email.From, EmailTo: cfg.Email.To,
 		LAN: s.allowLAN.Load(), Unlocked: s.Vault.Unlocked(), Agents: cfg.AgentNames(), Rules: cfg.Auto, TwoFA: cfg.TwoFA.Items,
 		AgentListen: cfg.Agent.Listen, VaultServer: cfg.Vault.Server,
 		Notice: notice, NoticeKind: kind, Query: r.URL.Query().Get("q"), Version: s.Version,
@@ -472,53 +476,65 @@ func (s *Server) adminBind(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) adminNtfy(w http.ResponseWriter, r *http.Request) {
+func (s *Server) adminNotify(w http.ResponseWriter, r *http.Request) {
 	s.adminMutate(w, r, "Notification settings saved.", func(c *config.Config) error {
-		url := strings.TrimSpace(r.PostForm.Get("url"))
-		domain := strings.TrimSpace(r.PostForm.Get("domain"))
-		topic := strings.TrimSpace(r.PostForm.Get("topic"))
-		if url == "" && domain == "" && topic == "" {
-			c.Ntfy = config.Ntfy{}
+		host := strings.TrimSpace(r.PostForm.Get("host"))
+		portS := strings.TrimSpace(r.PostForm.Get("port"))
+		username := strings.TrimSpace(r.PostForm.Get("username"))
+		from := strings.TrimSpace(r.PostForm.Get("from"))
+		to := strings.TrimSpace(r.PostForm.Get("to"))
+		if host == "" && portS == "" && username == "" && from == "" && to == "" {
+			c.Email = config.Email{}
 			return c.Validate()
 		}
-		c.Ntfy.URL = url
-		c.Ntfy.OwnDomain = domain
-		c.Ntfy.Topic = topic
-		if tok := strings.TrimSpace(r.PostForm.Get("token")); tok != "" {
-			c.Ntfy.Token = tok
+		port := 0
+		if portS != "" {
+			n, err := strconv.Atoi(portS)
+			if err != nil {
+				return fmt.Errorf("port %q is not a port number", portS)
+			}
+			port = n
 		}
-		if _, err := notify.FromConfig(c.Ntfy.URL, c.Ntfy.OwnDomain, c.Ntfy.Topic, c.Ntfy.Token); err != nil {
+		c.Email.Host = host
+		c.Email.Port = port
+		c.Email.Username = username
+		c.Email.From = from
+		c.Email.To = to
+		if pw := strings.TrimSpace(r.PostForm.Get("password")); pw != "" {
+			c.Email.Password = pw
+		}
+		if _, err := notify.FromEmailConfig(c.Email.Host, c.Email.Port, c.Email.Username, c.Email.Password, c.Email.From, c.Email.To, c.Email.TLSMode); err != nil {
 			return err
 		}
 		return c.Validate()
 	})
 }
 
-// adminNtfyTest runs the same probes as startup and then sends one real push, so the operator
-// sees both the access check and the delivery in one place.
-func (s *Server) adminNtfyTest(w http.ResponseWriter, r *http.Request) {
+// adminNotifyTest runs the same probe as startup and then sends one real message, so the
+// operator sees both the relay check and the delivery in one place.
+func (s *Server) adminNotifyTest(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Config()
-	n, err := notify.FromConfig(cfg.Ntfy.URL, cfg.Ntfy.OwnDomain, cfg.Ntfy.Topic, cfg.Ntfy.Token)
+	n, err := notify.FromEmailConfig(cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
 	if err != nil {
 		s.adminHome(w, r, "Notification check failed: "+err.Error(), "bad")
 		return
 	}
 	if n == nil {
-		s.adminHome(w, r, "No ntfy is configured, so there is nothing to test.", "warn")
+		s.adminHome(w, r, "No email relay is configured, so there is nothing to test.", "warn")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := n.RequireAuth(ctx); err != nil {
+	if err := n.Probe(ctx); err != nil {
 		s.adminHome(w, r, "Notification check failed: "+err.Error(), "bad")
 		return
 	}
-	if err := n.Send(ctx, notify.Message{Title: "bw2fabroker test", Body: "This push is the delivery half of the ntfy test; the access checks just now were silent.", Priority: 3, Tags: []string{"bell"}}); err != nil {
-		s.adminHome(w, r, "Test push failed: "+err.Error(), "bad")
+	if err := n.Send(ctx, notify.Message{Title: "bw2fabroker test", Body: "This message is the delivery half of the email test; the probe just now stayed silent."}); err != nil {
+		s.adminHome(w, r, "Test email failed: "+err.Error(), "bad")
 		return
 	}
-	s.audit("ntfy_test", "admin")
-	s.adminHome(w, r, "Test notification sent: anonymous publish and read are refused, the bearer token was accepted, and one push was delivered.", "ok")
+	s.audit("notify_test", "admin")
+	s.adminHome(w, r, "Test notification sent: the relay accepted the connection, and one message was delivered to "+cfg.Email.To+".", "ok")
 }
 
 func (s *Server) adminAgentAdd(w http.ResponseWriter, r *http.Request) {
@@ -737,9 +753,11 @@ func (s *Server) fill(r *http.Request, v *adminView) {
 	}
 	v.Port = cfg.Approver.Port
 	v.Public = cfg.Approver.PublicHost
-	v.NtfyURL = cfg.Ntfy.URL
-	v.Domain = cfg.Ntfy.OwnDomain
-	v.Topic = cfg.Ntfy.Topic
+	v.EmailHost = cfg.Email.Host
+	v.EmailPort = cfg.Email.Port
+	v.EmailUsername = cfg.Email.Username
+	v.EmailFrom = cfg.Email.From
+	v.EmailTo = cfg.Email.To
 	v.LAN = s.allowLAN.Load()
 	v.Unlocked = s.Vault.Unlocked()
 	v.Agents = cfg.AgentNames()

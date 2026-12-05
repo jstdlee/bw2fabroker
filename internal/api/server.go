@@ -66,8 +66,8 @@ type Server struct {
 	bindMode atomic.Value
 	// Tailscale reports the state of the private network. It may be nil.
 	Tailscale tailscale.Checker
-	// ntfyLast remembers the last push, for the admin panel.
-	ntfyLast atomic.Pointer[ntfyState]
+	// notifyLast remembers the last send, for the admin panel.
+	notifyLast atomic.Pointer[notifyState]
 
 	linkBase        atomic.Value // string, e.g. http://100.x.y.z:8787; empty when the approver side is down
 	approvalMu      sync.Mutex
@@ -243,7 +243,7 @@ func (s *Server) recordDenial(agent string) {
 	s.agentMu.Unlock()
 	if suspend {
 		s.audit("agent_suspended", agent)
-		s.push(notify.Message{Title: "Agent suspended", Body: "Agent " + agent + " was denied 3 times in 10 minutes. Resume it from the admin panel.", Priority: 4, Tags: []string{"warning"}})
+		s.push(notify.Message{Title: "Agent suspended", Body: "Agent " + agent + " was denied 3 times in 10 minutes. Resume it from the admin panel."})
 	}
 }
 
@@ -268,11 +268,11 @@ func (s *Server) push(m notify.Message) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := s.Notifier.Send(ctx, m); err != nil {
-			s.Log.Warn("ntfy send failed", slog.String("error", err.Error()))
-			s.noteNtfy(false, m.Title, err)
+			s.Log.Warn("notify send failed", slog.String("error", err.Error()))
+			s.noteNotify(false, m.Title, err)
 			return
 		}
-		s.noteNtfy(true, m.Title, nil)
+		s.noteNotify(true, m.Title, nil)
 	}()
 }
 
@@ -401,7 +401,7 @@ func (s *Server) create(ctx context.Context, agent string, r *http.Request) cont
 			return contract.Rejected(id, contract.CodeValueTooLarge)
 		}
 		s.audit("delivered", agent, append(base, slog.String("code", "auto"))...)
-		s.push(notify.Message{Title: "Auto: " + agent + " read a secret", Body: agent + " read " + item.Name + " / " + field.String() + " (not marked for approval).", Priority: 2})
+		s.push(notify.Message{Title: "Auto: " + agent + " read a secret", Body: agent + " read " + item.Name + " / " + field.String() + " (not marked for approval)."})
 		return contract.Approved(id, value, contract.CodeAuto)
 	}
 
@@ -429,17 +429,14 @@ func (s *Server) create(ctx context.Context, agent string, r *http.Request) cont
 	nctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	err = s.Notifier.Send(nctx, notify.Message{
-		Title:    "Approve: " + item.Name + " / " + field.String(),
-		Body:     agent + " wants the " + field.String() + " field of " + item.Name + ".\nReason: " + req.Reason + "\nExpires in " + s.Expiry.String() + ".",
-		Click:    link,
-		Priority: 5,
-		Tags:     []string{"key", "hourglass"},
-		Actions:  []notify.Action{{Action: "view", Label: "Review request", URL: link}},
+		Title: "Approve: " + item.Name + " / " + field.String(),
+		Body:  agent + " wants the " + field.String() + " field of " + item.Name + ".\nReason: " + req.Reason + "\nExpires in " + s.Expiry.String() + ".",
+		Click: link,
 	})
-	s.noteNtfy(err == nil, "Approve: "+item.Name+" / "+field.String(), err)
+	s.noteNotify(err == nil, "Approve: "+item.Name+" / "+field.String(), err)
 	if err != nil {
 		s.Store.Remove(id)
-		s.Log.Warn("ntfy send failed", slog.String("error", err.Error()))
+		s.Log.Warn("notify send failed", slog.String("error", err.Error()))
 		s.audit("rejected", agent, append(base, slog.String("code", "locked"), slog.String("cause", "notify failed"))...)
 		return contract.Rejected(id, contract.CodeLocked)
 	}
@@ -526,7 +523,7 @@ func (s *Server) wrongPassword(id, agent string) (denied bool) {
 		for _, r := range s.Store.CancelAll(contract.CodeTooManyPasswordErrors) {
 			s.audit("denied", r.Agent, slog.String("request_id", r.ID), slog.String("code", "too_many_password_errors"))
 		}
-		s.push(notify.Message{Title: "Approvals locked", Body: "10 wrong approval passwords in an hour. Run `broker unlock-approvals` to allow approvals again.", Priority: 5, Tags: []string{"rotating_light"}})
+		s.push(notify.Message{Title: "Approvals locked", Body: "10 wrong approval passwords in an hour. Run `broker unlock-approvals` to allow approvals again."})
 	}
 	if n >= MaxPasswordErrors {
 		if _, err := s.Store.Finish(id, contract.Denied(id, contract.CodeTooManyPasswordErrors)); err == nil {

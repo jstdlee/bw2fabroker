@@ -33,7 +33,7 @@ type Config struct {
 
 	Approver  Approver         `toml:"approver"`
 	Agent     AgentAPI         `toml:"agent"`
-	Ntfy      Ntfy             `toml:"ntfy"`
+	Email     Email            `toml:"email"`
 	Tailscale Tailscale        `toml:"tailscale"`
 	Vault     Vault            `toml:"vault"`
 	Admin     Admin            `toml:"admin"`
@@ -56,12 +56,15 @@ type AgentAPI struct {
 	SocketGID int    `toml:"socket_gid"` // unix socket: group allowed to connect (mode 0660); 0 = group broker-clients if present
 }
 
-// Ntfy is the push target. URL must be https on OwnDomain.
-type Ntfy struct {
-	OwnDomain string `toml:"own_domain"`
-	URL       string `toml:"url"`
-	Topic     string `toml:"topic"`
-	Token     string `toml:"token"`
+// Email is the SMTP relay for approval notifications. All six fields empty = off.
+type Email struct {
+	Host     string `toml:"host"`
+	Port     int    `toml:"port"`
+	Username string `toml:"username"`
+	Password string `toml:"password"`
+	From     string `toml:"from"`
+	To       string `toml:"to"`       // comma-separated recipients
+	TLSMode  string `toml:"tls_mode"` // "", "tls", "starttls", "none"
 }
 
 // Tailscale settings.

@@ -1,325 +1,422 @@
-// Package notify sends pushes to a self-hosted ntfy server. It refuses any URL that is not https on
-// the configured own domain, refuses ntfy.sh, and never follows redirects.
+// Package notify sends approval notifications as email through one SMTP relay.
+// The relay must be named by host (never an IP literal, never a URL), the whole
+// exchange is capped at 30 seconds, and the message never carries a secret value.
 package notify
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net"
-	"net/http"
-	"net/url"
-	"regexp"
+	"net/mail"
+	"net/netip"
+	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// Action is one ntfy button. View opens the approval page. HTTP is the callback that
-// refuses to approve without the approval password.
-type Action struct {
-	Action string // "view" or "http"
-	Label  string
-	URL    string
-	Method string
-}
+// TLS modes. "" is automatic: implicit TLS on port 465, mandatory STARTTLS on any
+// other port. "none" is plaintext and only allowed when written explicitly; it is
+// the LAN-relay escape hatch.
+const (
+	tlsImplicit = "tls"
+	tlsStart    = "starttls"
+	tlsNone     = "none"
+)
 
-// Message is one push.
+// Message is one email. Title is the subject, Body the plain-text body, and Click
+// an optional approval link appended to the body. A message never carries a
+// secret value; the callers guarantee that and this type keeps it that way.
 type Message struct {
-	Title    string
-	Body     string
-	Click    string // approval link
-	Priority int    // 1-5
-	Tags     []string
-	Actions  []Action
+	Title string // email subject
+	Body  string // plain-text body
+	Click string // optional approval link, appended to the body
 }
 
-// Notifier sends a push.
+// Notifier sends a message.
 type Notifier interface {
 	Send(ctx context.Context, m Message) error
 }
 
-// ErrPublicChannel means the topic accepted a request with no bearer token.
-var ErrPublicChannel = errors.New("ntfy topic accepts requests without bearer authentication")
+// Email sends approval mail through one SMTP relay.
+//   - Host is a DNS name: no scheme, no port, no path, no credentials, and no IP
+//     literal. An approval link points at the broker, so a relay is always a name.
+//   - Port is required, 1-65535.
+//   - Username empty means no authentication; otherwise AUTH PLAIN is sent.
+//   - From and every comma-separated entry of To parse as a mail address.
+//   - TLSMode is "", "tls", "starttls", or "none" (see the constants above).
+//
+// dialer and rootCAs stand in for the in-process SMTP server in tests; production
+// code leaves both nil and gets a plain dialer and standard verification.
+type Email struct {
+	Host     string
+	Port     int
+	Username string
+	Password string
+	From     string
+	To       string
+	TLSMode  string
 
-var topicRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-
-// CheckOwnDomain validates the own-domain setting itself.
-func CheckOwnDomain(domain string) error {
-	d := strings.ToLower(strings.TrimSpace(domain))
-	if d == "" {
-		return errors.New("ntfy own domain is not set")
-	}
-	if d != domain {
-		return errors.New("ntfy own domain must be lower case with no spaces")
-	}
-	if strings.ContainsAny(d, "/:@ ") {
-		return errors.New("ntfy own domain must be a host name only, without scheme, port, or path")
-	}
-	if isPublicNtfy(d) {
-		return errors.New("ntfy own domain must not be ntfy.sh; use your self-hosted server")
-	}
-	return nil
+	dialer  func(ctx context.Context, addr string) (net.Conn, error)
+	rootCAs *x509.CertPool
 }
 
-func isPublicNtfy(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	return host == "ntfy.sh" || strings.HasSuffix(host, ".ntfy.sh")
-}
-
-// CheckURL enforces: https, host equal to the own domain, never ntfy.sh, no credentials, no query.
-func CheckURL(raw, ownDomain string) (*url.URL, error) {
-	if err := CheckOwnDomain(ownDomain); err != nil {
-		return nil, err
+// NewEmail builds the relay client and validates every setting before any
+// connection is made. A setting that fails the rules above is an error here,
+// not a surprise at the first approval.
+func NewEmail(host string, port int, username, password, from, to, tlsMode string) (*Email, error) {
+	host = strings.TrimSpace(host)
+	if !validEmailHost(host) {
+		return nil, errors.New("email host must be a host name, without scheme, port, path, or credentials; an IP literal is refused")
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return nil, fmt.Errorf("ntfy url: %w", err)
+	if port < 1 || port > 65535 {
+		return nil, errors.New("email port must be between 1 and 65535")
 	}
-	if u.Scheme != "https" {
-		return nil, errors.New("ntfy url must use https")
+	switch tlsMode {
+	case "", tlsImplicit, tlsStart, tlsNone:
+	default:
+		return nil, fmt.Errorf("email tls_mode must be tls, starttls, or none; got %q", tlsMode)
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return nil, errors.New("ntfy url must not contain credentials, a query, or a fragment")
+	if _, err := mail.ParseAddress(strings.TrimSpace(from)); err != nil {
+		return nil, fmt.Errorf("email from: %w", err)
 	}
-	host := strings.ToLower(u.Hostname())
-	if isPublicNtfy(host) {
-		return nil, errors.New("ntfy url must not be ntfy.sh; use your own domain")
-	}
-	if host != ownDomain {
-		return nil, fmt.Errorf("ntfy url host %q is not the own domain %q", host, ownDomain)
-	}
-	if u.Path != "" && u.Path != "/" {
-		return nil, errors.New("ntfy url must be the server root, e.g. https://ntfy.example.com")
-	}
-	u.Path = "/"
-	return u, nil
-}
-
-// CheckTopic validates a topic name.
-func CheckTopic(t string) error {
-	if !topicRe.MatchString(t) {
-		return errors.New("ntfy topic must be 1-64 characters of A-Z a-z 0-9 _ -")
-	}
-	return nil
-}
-
-// Ntfy is the real client.
-type Ntfy struct {
-	URL       string
-	OwnDomain string
-	Topic     string
-	Token     string
-	Client    *http.Client
-}
-
-// New builds an ntfy client. A bearer token is required.
-func New(rawURL, ownDomain, topic, token string) (*Ntfy, error) {
-	if _, err := CheckURL(rawURL, ownDomain); err != nil {
-		return nil, err
-	}
-	if err := CheckTopic(topic); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(token) == "" {
-		return nil, errors.New("ntfy bearer token is required")
-	}
-	return &Ntfy{URL: rawURL, OwnDomain: ownDomain, Topic: topic, Token: strings.TrimSpace(token), Client: NewHTTPClient()}, nil
-}
-
-// FromConfig is New for a deployment where notifications are optional. All four settings empty
-// returns a nil client: the broker runs, and approval links go to the log and the admin panel.
-// A partly filled set is an error rather than a silent downgrade. The caller must not put this
-// nil *Ntfy into a Notifier interface.
-func FromConfig(rawURL, ownDomain, topic, token string) (*Ntfy, error) {
-	set := 0
-	for _, v := range []string{rawURL, ownDomain, topic, token} {
-		if strings.TrimSpace(v) != "" {
-			set++
+	for _, a := range strings.Split(to, ",") {
+		if _, err := mail.ParseAddress(strings.TrimSpace(a)); err != nil {
+			return nil, fmt.Errorf("email to %q: %w", strings.TrimSpace(a), err)
 		}
 	}
-	switch set {
+	return &Email{Host: host, Port: port, Username: username, Password: password, From: strings.TrimSpace(from), To: to, TLSMode: tlsMode}, nil
+}
+
+// validEmailHost reports whether host is a DNS name with no scheme, port, path,
+// or credentials. An IP literal is refused: a relay is addressed by name, and a
+// name keeps TLS verification possible.
+func validEmailHost(host string) bool {
+	if host == "" || len(host) > 253 || strings.ContainsAny(host, " /\\:@") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// FromEmailConfig is NewEmail for a deployment where notifications are optional.
+// All six settings empty returns a nil client: the broker runs, and approval links
+// go to the log and the admin panel. A partly filled set is an error naming what
+// is missing rather than a silent downgrade. The caller must not put this nil
+// *Email into a Notifier interface.
+func FromEmailConfig(host string, port int, username, password, from, to, tlsMode string) (*Email, error) {
+	have := map[string]bool{}
+	if strings.TrimSpace(host) != "" {
+		have["host"] = true
+	}
+	if port != 0 {
+		have["port"] = true
+	}
+	if strings.TrimSpace(username) != "" {
+		have["username"] = true
+	}
+	if strings.TrimSpace(password) != "" {
+		have["password"] = true
+	}
+	if strings.TrimSpace(from) != "" {
+		have["from"] = true
+	}
+	if strings.TrimSpace(to) != "" {
+		have["to"] = true
+	}
+	switch len(have) {
 	case 0:
 		return nil, nil
-	case 4:
-		return New(rawURL, ownDomain, topic, token)
+	case 6:
+		return NewEmail(host, port, username, password, from, to, tlsMode)
 	default:
-		return nil, errors.New("ntfy needs a url, an own domain, a topic, and a bearer token together; leave all four empty to run without notifications")
+		var missing []string
+		for _, name := range []string{"host", "port", "username", "password", "from", "to"} {
+			if !have[name] {
+				missing = append(missing, name)
+			}
+		}
+		return nil, fmt.Errorf("email needs host, port, username, password, from, and to together; missing %s; leave all six empty to run without notifications", strings.Join(missing, ", "))
 	}
 }
 
-// NewHTTPClient returns a client that never follows redirects.
-func NewHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-			TLSHandshakeTimeout: 10 * time.Second,
-			ForceAttemptHTTP2:   true,
-		},
+// effectiveTLS resolves TLSMode to one of the three concrete modes.
+func (e *Email) effectiveTLS() string {
+	switch e.TLSMode {
+	case tlsImplicit, tlsStart, tlsNone:
+		return e.TLSMode
+	default:
+		if e.Port == 465 {
+			return tlsImplicit
+		}
+		return tlsStart
 	}
 }
 
-type actionBody struct {
-	Action string `json:"action"`
-	Label  string `json:"label"`
-	URL    string `json:"url"`
-	Method string `json:"method,omitempty"`
+// budget caps the whole exchange at 30 seconds unless the caller set a tighter
+// deadline. Cancellation is honoured through the connection deadlines.
+func (e *Email) budget(ctx context.Context) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= 30*time.Second {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, 30*time.Second)
 }
 
-type publish struct {
-	Topic    string       `json:"topic"`
-	Title    string       `json:"title,omitempty"`
-	Message  string       `json:"message"`
-	Click    string       `json:"click,omitempty"`
-	Priority int          `json:"priority,omitempty"`
-	Firebase string       `json:"firebase,omitempty"` // "no" keeps a probe off the phone; headers are set too
-	Tags     []string     `json:"tags,omitempty"`
-	Actions  []actionBody `json:"actions,omitempty"`
+// tlsConf is the client TLS configuration. The relay is verified by its host name.
+func (e *Email) tlsConf() *tls.Config {
+	return &tls.Config{ServerName: e.Host, MinVersion: tls.VersionTLS12, RootCAs: e.rootCAs}
 }
 
-// Send checks the URL again, then posts the message. Redirects count as failure.
-func (n *Ntfy) Send(ctx context.Context, m Message) error {
-	u, err := CheckURL(n.URL, n.OwnDomain)
+// connect dials the relay and returns the conversation. Implicit TLS wraps the
+// connection before any byte is sent; the other modes dial plain and upgrade later.
+func (e *Email) connect(ctx context.Context) (c *textproto.Conn, raw net.Conn, err error) {
+	addr := net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
+	dial := e.dialer
+	if dial == nil {
+		dial = func(ctx context.Context, addr string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", addr)
+		}
+	}
+	switch e.effectiveTLS() {
+	case tlsImplicit:
+		raw, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, e.tlsConf())
+	default:
+		raw, err = dial(ctx, addr)
+	}
 	if err != nil {
+		return nil, nil, fmt.Errorf("email relay %s: %w", addr, err)
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = raw.SetDeadline(dl)
+	}
+	return textproto.NewConn(raw), raw, nil
+}
+
+// cmd sends one SMTP command and reads the reply. A reply outside the expected
+// code comes back as an error carrying the relay's own text.
+func cmd(c *textproto.Conn, expect int, format string, args ...any) (string, error) {
+	id, err := c.Cmd(format, args...)
+	if err != nil {
+		return "", err
+	}
+	c.StartResponse(id)
+	defer c.EndResponse(id)
+	_, reply, err := c.ReadResponse(expect)
+	if err != nil {
+		if te, ok := err.(*textproto.Error); ok {
+			return "", errors.New(strings.ReplaceAll(te.Error(), "\n", " / "))
+		}
+		return "", err
+	}
+	return reply, nil
+}
+
+// readReply reads one reply inside a response bracket the caller owns. It is how
+// the end-of-DATA reply is read after the dot writer closed the payload.
+func readReply(c *textproto.Conn, expect int) error {
+	_, _, err := c.ReadResponse(expect)
+	if err != nil {
+		if te, ok := err.(*textproto.Error); ok {
+			return errors.New(strings.ReplaceAll(te.Error(), "\n", " / "))
+		}
 		return err
-	}
-	var actions []actionBody
-	for _, a := range m.Actions {
-		actions = append(actions, actionBody{Action: a.Action, Label: a.Label, URL: a.URL, Method: a.Method})
-	}
-	body, err := json.Marshal(publish{Topic: n.Topic, Title: m.Title, Message: m.Body, Click: m.Click, Priority: m.Priority, Tags: m.Tags, Actions: actions})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+n.Token)
-	resp, err := n.Client.Do(req)
-	if err != nil {
-		return fmt.Errorf("ntfy: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return fmt.Errorf("ntfy answered with a redirect (%d); redirects are not followed", resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("ntfy answered %d", resp.StatusCode)
 	}
 	return nil
 }
 
-// RequireAuth rejects a topic that can be published to or read without a bearer token, and
-// checks that the configured token itself publishes. Probes go out with cache and Firebase off,
-// so a check never leaves a message behind or rings a phone.
-func (n *Ntfy) RequireAuth(ctx context.Context) error {
-	if strings.TrimSpace(n.Token) == "" {
-		return errors.New("ntfy bearer token is required")
+// ehlo says hello and, in the starttls mode, upgrades the connection first. The
+// upgrade is mandatory: a relay that does not offer STARTTLS is not used.
+func ehlo(c *textproto.Conn, raw net.Conn, addr string, mode string, conf *tls.Config) (*textproto.Conn, error) {
+	fail := func(step string, err error) error {
+		return fmt.Errorf("email relay %s: %s: %w", addr, step, err)
 	}
-	u, err := CheckURL(n.URL, n.OwnDomain)
+	if _, _, err := c.ReadResponse(220); err != nil { // the greeting belongs to no command
+		return nil, fail("greeting", err)
+	}
+	if _, err := cmd(c, 250, "EHLO bw2fabroker"); err != nil {
+		return nil, fail("EHLO", err)
+	}
+	if mode != tlsStart {
+		return c, nil
+	}
+	reply, err := cmd(c, 220, "STARTTLS")
 	if err != nil {
-		return err
+		return nil, fail("STARTTLS", err)
 	}
-	body, _ := json.Marshal(publish{Topic: n.Topic, Title: "bw2fabroker auth probe", Message: "This server accepted a publish with no bearer token. The broker will not use it."})
-	if err := n.probe(ctx, http.MethodPost, u.String(), body, true); err != nil {
-		return err
+	_ = reply
+	tconn := tls.Client(raw, conf)
+	if err := tconn.HandshakeContext(context.Background()); err != nil {
+		return nil, fail("STARTTLS handshake", err)
 	}
-	sub := strings.TrimRight(u.String(), "/") + "/" + n.Topic + "/json?poll=1&since=1s"
-	if err := n.probe(ctx, http.MethodGet, sub, nil, false); err != nil {
-		return err
+	up := textproto.NewConn(tconn)
+	if _, err := cmd(up, 250, "EHLO bw2fabroker"); err != nil {
+		return nil, fail("EHLO after STARTTLS", err)
 	}
-	authed, _ := json.Marshal(publish{Topic: n.Topic, Title: "bw2fabroker probe", Message: "The broker reached this topic with its bearer token.", Priority: 1, Firebase: "no"})
-	return n.probeAuthed(ctx, u.String(), authed)
+	return up, nil
 }
 
-// CanRead reports whether the configured token may also read the topic. The broker only
-// publishes, so write-only is enough; provisioning sets it that way.
-func (n *Ntfy) CanRead(ctx context.Context) (bool, error) {
-	u, err := CheckURL(n.URL, n.OwnDomain)
-	if err != nil {
-		return false, err
+// auth sends AUTH PLAIN over the conversation itself, so the explicit plaintext
+// mode still works for LAN relays. A relay that refuses the credentials is an
+// error naming the relay.
+func auth(c *textproto.Conn, addr, username, password string) error {
+	payload := base64.StdEncoding.EncodeToString([]byte("\x00" + username + "\x00" + password))
+	if _, err := cmd(c, 235, "AUTH PLAIN %s", payload); err != nil {
+		return fmt.Errorf("email relay %s: %w", addr, err)
 	}
-	raw := strings.TrimRight(u.String(), "/") + "/" + n.Topic + "/json?poll=1&since=1s"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Authorization", "Bearer "+n.Token)
-	resp, err := n.Client.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("ntfy read probe: %w", err)
-	}
-	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return true, nil
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return false, nil
-	default:
-		return false, fmt.Errorf("ntfy read probe returned %d", resp.StatusCode)
-	}
+	return nil
 }
 
-// probeAuthed publishes with the configured token. A token that ntfy rejects is a setup error,
-// not a surprise at the first approval.
-func (n *Ntfy) probeAuthed(ctx context.Context, raw string, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, raw, bytes.NewReader(body))
+// Send delivers one message: MAIL FROM, one RCPT TO per recipient, DATA with the
+// headers and the body, then QUIT. Any step the relay answers with a 4xx or 5xx
+// is an error carrying the relay's reply text.
+func (e *Email) Send(ctx context.Context, m Message) error {
+	ctx, cancel := e.budget(ctx)
+	defer cancel()
+	c, raw, err := e.connect(ctx)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+n.Token)
-	noNotify(req)
-	resp, err := n.Client.Do(req)
-	if err != nil {
-		return fmt.Errorf("ntfy auth probe: %w", err)
+	defer c.Close()
+	defer raw.Close()
+	addr := net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
+	fail := func(step string, err error) error {
+		return fmt.Errorf("email relay %s: %s: %w", addr, step, err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	up, err := ehlo(c, raw, addr, e.effectiveTLS(), e.tlsConf())
+	if err != nil {
+		return err
+	}
+	if e.Username != "" {
+		if err := auth(up, addr, e.Username, e.Password); err != nil {
+			return err
+		}
+	}
+	fromAddr, err := mail.ParseAddress(strings.TrimSpace(e.From))
+	if err != nil {
+		return fmt.Errorf("email from: %w", err)
+	}
+	if _, err := cmd(up, 250, "MAIL FROM:<%s>", fromAddr.Address); err != nil {
+		return fail("MAIL FROM", err)
+	}
+	for _, a := range strings.Split(e.To, ",") {
+		rcpt, err := mail.ParseAddress(strings.TrimSpace(a))
+		if err != nil {
+			return fmt.Errorf("email to %q: %w", strings.TrimSpace(a), err)
+		}
+		if _, err := cmd(up, 250, "RCPT TO:<%s>", rcpt.Address); err != nil {
+			return fail("RCPT TO", err)
+		}
+	}
+	// The DATA exchange is one bracket: the 354 go-ahead, the payload through the
+	// dot writer, and the final reply all belong to the same command id.
+	id, err := up.Cmd("DATA")
+	if err != nil {
+		return fail("DATA", err)
+	}
+	up.StartResponse(id)
+	err = func() error {
+		if _, _, err := up.ReadResponse(354); err != nil {
+			return fail("DATA", err)
+		}
+		if err := e.writeMessage(up.DotWriter(), m); err != nil {
+			return fail("message body", err)
+		}
+		if err := readReply(up, 250); err != nil { // the dot writer ended the data
+			return fail("end of DATA", err)
+		}
 		return nil
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("ntfy rejected the configured bearer token (%d)", resp.StatusCode)
-	}
-	return fmt.Errorf("ntfy auth probe returned %d", resp.StatusCode)
-}
-
-// noNotify asks ntfy to keep a probe out of the message cache and off Firebase. Headers work on
-// every ntfy version; the JSON equivalents are refused by some releases.
-func noNotify(req *http.Request) {
-	req.Header.Set("X-Cache", "no")
-	req.Header.Set("X-Firebase-No", "true")
-}
-
-func (n *Ntfy) probe(ctx context.Context, method, raw string, body []byte, publishProbe bool) error {
-	req, err := http.NewRequestWithContext(ctx, method, raw, bytes.NewReader(body))
+	}()
+	up.EndResponse(id)
 	if err != nil {
 		return err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	_, _ = cmd(up, 221, "QUIT")
+	return nil
+}
+
+// writeMessage writes the headers and the body into the relay's data stream. The
+// dot writer escapes the body, so a body line starting with a dot cannot end the
+// message early. Every header value is checked for line breaks: a value that
+// carries CR or LF would inject headers, so it is refused instead.
+func (e *Email) writeMessage(w io.WriteCloser, m Message) error {
+	headers := []struct{ name, value string }{
+		{"From", e.From},
+		{"To", e.To},
+		{"Subject", mime.QEncoding.Encode("utf-8", m.Title)},
+		{"Date", time.Now().Format(time.RFC1123Z)},
+		{"MIME-Version", "1.0"},
+		{"Content-Type", "text/plain; charset=utf-8"},
+		{"Content-Transfer-Encoding", "8bit"},
 	}
-	if publishProbe {
-		noNotify(req)
+	for _, h := range headers {
+		if strings.ContainsAny(h.value, "\r\n") {
+			return fmt.Errorf("%s header would inject a line break", h.name)
+		}
+		if _, err := fmt.Fprintf(w, "%s: %s\r\n", h.name, h.value); err != nil {
+			return err
+		}
 	}
-	resp, err := n.Client.Do(req)
+	body := m.Body
+	if m.Click != "" {
+		body += "\n\nOpen the approval page:\n" + m.Click
+	}
+	if _, err := fmt.Fprint(w, "\r\n"+crlf(body)); err != nil {
+		return err
+	}
+	return w.Close()
+}
+
+// crlf normalizes text to CRLF line endings, so the DATA payload is valid SMTP.
+func crlf(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\n", "\r\n")
+}
+
+// Probe dials the relay, says hello, upgrades TLS when the mode asks for it,
+// authenticates when a username is set, and quits. It never sends a message.
+func (e *Email) Probe(ctx context.Context) error {
+	ctx, cancel := e.budget(ctx)
+	defer cancel()
+	c, raw, err := e.connect(ctx)
 	if err != nil {
-		return fmt.Errorf("ntfy auth probe: %w", err)
+		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return ErrPublicChannel
+	defer c.Close()
+	defer raw.Close()
+	addr := net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
+	up, err := ehlo(c, raw, addr, e.effectiveTLS(), e.tlsConf())
+	if err != nil {
+		return err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil
+	if e.Username != "" {
+		if err := auth(up, addr, e.Username, e.Password); err != nil {
+			return err
+		}
 	}
-	return fmt.Errorf("ntfy auth probe returned %d", resp.StatusCode)
+	if _, err := cmd(up, 250, "NOOP"); err != nil {
+		return fmt.Errorf("email relay %s: NOOP: %w", addr, err)
+	}
+	_, _ = cmd(up, 221, "QUIT")
+	return nil
 }

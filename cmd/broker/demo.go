@@ -158,7 +158,7 @@ func cmdDemo(args []string) error {
 		return err
 	}
 	fmt.Printf(`bw2fabroker DEMO
-This is a fake vault on this machine. It is not Bitwarden, not Tailscale, and not ntfy.
+This is a fake vault on this machine. It is not Bitwarden, not Tailscale, and sends no email.
 
 Approval password: %s
 Agent token:       %s
@@ -210,14 +210,14 @@ type demoNotice struct {
 	At                 time.Time
 }
 
-// demoInbox stands in for ntfy: it prints the approval link and lists it on GET /.
+// demoInbox stands in for the email channel: it prints the approval link and lists it on GET /.
 type demoInbox struct {
 	mu    sync.Mutex
 	items []demoNotice
 }
 
 func (d *demoInbox) Send(_ context.Context, m notify.Message) error {
-	fmt.Printf("\nDEMO push: %s\n%s\n", m.Title, m.Body)
+	fmt.Printf("\nDEMO notice: %s\n%s\n", m.Title, m.Body)
 	if m.Click != "" {
 		fmt.Printf("%s\n", m.Click)
 	}
@@ -260,7 +260,7 @@ ul{padding:0}
 a{color:#0071e3}
 </style></head><body><main>
 <h1>bw2fabroker demo</h1>
-<p class="small">Fake vault. Approval password was printed in the terminal that started <code>broker demo</code>. This page is not ntfy.</p>
+<p class="small">Fake vault. Approval password was printed in the terminal that started <code>broker demo</code>. This page is the demo inbox, not real email.</p>
 {{if .}}
 <ul>
 {{range .}}

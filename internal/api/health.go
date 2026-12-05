@@ -20,8 +20,8 @@ type Health struct {
 	Test   string // the test action, empty when there is nothing to test
 }
 
-// ntfyState remembers the last push so the panel can show it.
-type ntfyState struct {
+// notifyState remembers the last send so the panel can show it.
+type notifyState struct {
 	OK    bool
 	At    time.Time
 	Err   string
@@ -49,10 +49,8 @@ func (w *HealthWatch) Tick(fail string) *notify.Message {
 	}
 	w.last = fail
 	return &notify.Message{
-		Title:    "bw2fabroker check failed",
-		Body:     fail,
-		Priority: 4,
-		Tags:     []string{"warning"},
+		Title: "bw2fabroker check failed",
+		Body:  fail,
 	}
 }
 
@@ -75,27 +73,27 @@ func (s *Server) Health(ctx context.Context) []Health {
 	}
 	rows = append(rows, vault)
 
-	push := Health{Name: "Notifications", Detail: "Where the approval request lands on your phone."}
+	push := Health{Name: "Notify", Detail: "Where the approval request lands in your inbox."}
 	switch {
 	case s.Notifier == nil:
 		push.State, push.Value = "bad", "Not set"
-		push.Detail = "No ntfy server is configured. Set the URL, domain and topic below."
-	case cfg.Ntfy.URL == "" || cfg.Ntfy.Topic == "":
+		push.Detail = "No SMTP relay is configured. Set the email settings below."
+	case cfg.Email.Host == "" || cfg.Email.To == "":
 		push.State, push.Value = "bad", "Not set"
-		push.Detail = "The ntfy URL or topic is empty. Set both below."
+		push.Detail = "The email host or recipient is empty. Set both below."
 	default:
 		push.State, push.Value = "ok", "Ready"
-		push.Detail = cfg.Ntfy.URL + " · topic " + cfg.Ntfy.Topic
-		if last := s.ntfyLast.Load(); last != nil {
+		push.Detail = fmt.Sprintf("email via %s:%d to %s", cfg.Email.Host, cfg.Email.Port, cfg.Email.To)
+		if last := s.notifyLast.Load(); last != nil {
 			if last.OK {
-				push.Detail += " · last push " + ago(last.At)
+				push.Detail += " · last send " + ago(last.At)
 			} else {
 				push.State, push.Value = "bad", "Failed"
-				push.Detail += " · last push failed: " + last.Err
+				push.Detail += " · last send failed: " + last.Err
 			}
 		}
 	}
-	push.Test = "ntfy"
+	push.Test = "notify"
 	rows = append(rows, push)
 
 	ts := Health{Name: "Tailscale", Detail: "The private network the phone and the agents use."}
@@ -160,22 +158,20 @@ func (s *Server) Health(ctx context.Context) []Health {
 func (s *Server) Test(ctx context.Context, what string) (string, string) {
 	cfg := s.Config()
 	switch what {
-	case "ntfy":
+	case "notify":
 		if s.Notifier == nil {
-			return "bad", "There is no ntfy server to test."
+			return "bad", "There is no email relay to test."
 		}
 		msg := notify.Message{
-			Title:    "bw2fabroker test",
-			Body:     "This is a test notification from the broker admin panel. Nothing is waiting for your approval.",
-			Priority: 4,
-			Tags:     []string{"white_check_mark"},
+			Title: "bw2fabroker test",
+			Body:  "This is a test notification from the broker admin panel. Nothing is waiting for your approval.",
 		}
 		if err := s.Notifier.Send(ctx, msg); err != nil {
-			s.noteNtfy(false, msg.Title, err)
-			return "bad", "The test push failed: " + err.Error()
+			s.noteNotify(false, msg.Title, err)
+			return "bad", "The test email failed: " + err.Error()
 		}
-		s.noteNtfy(true, msg.Title, nil)
-		return "ok", "Test notification sent to " + cfg.Ntfy.Topic + "."
+		s.noteNotify(true, msg.Title, nil)
+		return "ok", "Test notification sent to " + cfg.Email.To + "."
 	case "tailscale":
 		if s.Tailscale == nil {
 			return "bad", "There is no Tailscale checker to test."
@@ -209,19 +205,19 @@ func (s *Server) ApproverBase() string {
 	return b
 }
 
-// noteNtfy records the result of the last push.
-func (s *Server) noteNtfy(ok bool, title string, err error) {
-	st := &ntfyState{OK: ok, At: s.Now(), Title: title}
+// noteNotify records the result of the last send.
+func (s *Server) noteNotify(ok bool, title string, err error) {
+	st := &notifyState{OK: ok, At: s.Now(), Title: title}
 	if err != nil {
 		st.Err = err.Error()
 	}
-	s.ntfyLast.Store(st)
+	s.notifyLast.Store(st)
 }
 
-// NoteNtfy records the outcome of an ntfy check from outside the api package, so that the
-// periodic health check in cmd/broker can show its result on the panel's ntfy card.
-func (s *Server) NoteNtfy(ok bool, title string, err error) {
-	s.noteNtfy(ok, title, err)
+// NoteNotify records the outcome of an email check from outside the api package, so that the
+// periodic health check in cmd/broker can show its result on the panel's notify card.
+func (s *Server) NoteNotify(ok bool, title string, err error) {
+	s.noteNotify(ok, title, err)
 }
 
 // bwStatus asks the vault for the bw status, when the vault can answer it.

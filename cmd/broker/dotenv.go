@@ -21,11 +21,17 @@ BROKER_APPROVAL_PASSWORD=
 # The key for the loopback admin panel.
 BROKER_ADMIN_TOKEN=
 
-# Your self-hosted ntfy server. The broker refuses ntfy.sh and plain http.
-BROKER_NTFY_DOMAIN=ntfy.example.com
-BROKER_NTFY_URL=https://ntfy.example.com
-BROKER_NTFY_TOPIC=bw-approvals
-BROKER_NTFY_TOKEN=
+# Your SMTP relay for approval email. All six names empty = no notifications;
+# approval links then go to the log and the admin panel.
+BROKER_EMAIL_HOST=smtp.example.com
+BROKER_EMAIL_PORT=465
+BROKER_EMAIL_USERNAME=you@example.com
+BROKER_EMAIL_PASSWORD=
+BROKER_EMAIL_FROM=broker@example.com
+BROKER_EMAIL_TO=you@example.com
+# Optional relay encryption: tls (implicit, port 465), starttls, or none.
+# Empty means automatic: implicit TLS on 465, STARTTLS everywhere else.
+# BROKER_EMAIL_TLS_MODE=
 
 # Bitwarden server: Bitwarden cloud, Vaultwarden, or your own self-hosted server.
 BW_SERVER=https://vault.bitwarden.com

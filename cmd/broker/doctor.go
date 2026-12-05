@@ -42,20 +42,17 @@ func cmdDoctor() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	n, err := notify.FromConfig(cfg.Ntfy.URL, cfg.Ntfy.OwnDomain, cfg.Ntfy.Topic, cfg.Ntfy.Token)
+	n, err := notify.FromEmailConfig(cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
 	if err != nil {
-		bad("ntfy: " + err.Error())
+		bad("email: " + err.Error())
 	} else if n == nil {
-		warn("ntfy is not configured; approval links go to the log and the admin panel")
+		warn("email is not configured; approval links go to the log and the admin panel")
 	} else {
-		ok("ntfy " + cfg.Ntfy.URL + " is https on the own domain " + cfg.Ntfy.OwnDomain)
-		if err := n.RequireAuth(ctx); err != nil {
-			bad("ntfy: " + err.Error())
+		ok(fmt.Sprintf("email via %s:%d to %s", cfg.Email.Host, cfg.Email.Port, cfg.Email.To))
+		if err := n.Probe(ctx); err != nil {
+			bad("email: " + err.Error())
 		} else {
-			ok("ntfy topic " + cfg.Ntfy.Topic + " rejects anonymous publish and read, and accepts the bearer token (the probes stay silent; nothing is pushed)")
-			if canRead, err := n.CanRead(ctx); err == nil && canRead {
-				warn("the broker token can also read topic " + cfg.Ntfy.Topic + "; write-only is enough (deploy/ntfy/provision.sh sets it)")
-			}
+			ok("the email relay answered the probe (the probe sends no message)")
 		}
 	}
 

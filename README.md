@@ -45,9 +45,9 @@ The three app screens below are the real pages, served by the broker. The story,
 
 1. The agent calls `POST /v1/requests` with an item, a field, and a reason. The body has no other keys.
 2. The broker resolves the item in the agents collection and checks the field exists. An item that is not on the authenticator list is returned at once, with `code: "auto"`. An item on that list, and any `totp` field, waits for you. The rate limit and the suspension list still apply.
-3. For a marked item, the broker sends a push to your ntfy topic. The push carries the item name, the field, the agent name, and the reason. It does not carry the value. With no ntfy configured, the same link goes to the broker log and to the admin panel instead.
+3. For a marked item, the broker sends an approval email to your inbox through the configured SMTP relay. The email carries the item name, the field, the agent name, and the reason. It does not carry the value. With no relay configured, the same link goes to the broker log and to the admin panel instead.
 
-   ![The push on your phone](docs/gallery/ntfy.svg)
+   The approval link arrives by email; the page it opens still needs the approval password. Anyone who reads the mailbox alone cannot release a secret.
 
 4. You open the link. The page is on this node's tailnet address, or on one private LAN address. It is never on a public address. You type the **approval password**. That password is not the Bitwarden master password.
 5. The broker reads the field and returns it on `GET /v1/requests/{id}/wait`. The value is delivered once. The request then expires.
@@ -56,7 +56,7 @@ The three app screens below are the real pages, served by the broker. The story,
 
 ## Try it (demo)
 
-No Tailscale, no ntfy, no Bitwarden. A fake vault on localhost, with the same approval page, the same admin panel, and the same guides:
+No Tailscale, no SMTP relay, no Bitwarden. A fake vault on localhost, with the same approval page, the same admin panel, and the same guides:
 
 ```sh
 make build
@@ -111,31 +111,13 @@ Docker with its own Tailscale sidecar: [deploy/docker/README.md](deploy/docker/R
 ### What you need
 
 - Tailscale on the broker host and on your phone. The broker checks that Tailscale is installed and connected when the approval page binds a tailnet address.
-- Optional: a self-hosted ntfy server on your own domain, with HTTPS. Without it the broker still
-  runs; approval links then go to the broker log and the admin panel. The broker refuses `ntfy.sh`,
-  any other domain, plain HTTP, redirects, and a topic that answers without a bearer token.
-  [deploy/ntfy/provision.sh](deploy/ntfy/provision.sh) creates the broker's user, the topic
-  permissions, and its token.
+- Optional: an SMTP relay for the approval mail — a mail provider or your own relay. Without it the
+  broker still runs; approval links then go to the broker log and the admin panel. The relay must be
+  named by host (no URL, no IP literal), and an empty TLS mode means implicit TLS on port 465 and
+  mandatory STARTTLS everywhere else; plaintext is only used when you set `BROKER_EMAIL_TLS_MODE=none`
+  explicitly, as the LAN-relay escape hatch.
 - A Bitwarden server: Bitwarden cloud, Vaultwarden, or Bitwarden's own self-hosted server. See [Self-hosted Bitwarden](#self-hosted-bitwarden).
 - A separate Bitwarden account for agents, with agent-safe items in one organization collection.
-
-#### Prepare ntfy (optional)
-
-ntfy has no HTTP API for creating users; `ntfy user add` is a server-side command. The script runs
-it on the ntfy host, by default through `docker exec`, and then verifies the result:
-
-```sh
-NTFY_URL=https://ntfy.example.com \
-NTFY_READER=kid \
-ENV_FILE=/etc/bw2fabroker/env \
-deploy/ntfy/provision.sh
-```
-
-It grants the broker **write-only** on the topic, the phone's user **read-only**, anonymous clients
-nothing, and prints (and optionally writes) `BROKER_NTFY_*`. It exits non-zero unless the broker
-token publishes, anonymous publish and read are refused, and — when `NTFY_READER_TOKEN` is given —
-the reader cannot publish. Use `NTFY_SSH=user@host` or `NTFY_LOCAL=1` when ntfy does not run on the
-broker host.
 
 ### The credential file
 The only credential file is `.env` at the repository root. Compose injects it into the container, so the process does not look for a second file. `broker init` is optional. The agent-side tools (`broker-get`, `broker-mcp`) read `BROKER_URL` and `BROKER_TOKEN` from the environment, or from a `.env` in the directory where you run them.
@@ -143,10 +125,12 @@ The only credential file is `.env` at the repository root. Compose injects it in
 ```sh
 BROKER_APPROVAL_PASSWORD=…        # the password you type on the phone
 BROKER_ADMIN_TOKEN=…              # the key for the loopback panel
-BROKER_NTFY_DOMAIN=ntfy.example.com
-BROKER_NTFY_URL=https://ntfy.example.com
-BROKER_NTFY_TOPIC=bw-approvals
-BROKER_NTFY_TOKEN=…
+BROKER_EMAIL_HOST=smtp.example.com
+BROKER_EMAIL_PORT=465
+BROKER_EMAIL_USERNAME=you@example.com
+BROKER_EMAIL_PASSWORD=…           # the relay password; or BROKER_EMAIL_PASSWORD_FILE
+BROKER_EMAIL_FROM=broker@example.com
+BROKER_EMAIL_TO=you@example.com   # comma-separated recipients
 BW_SERVER=https://vault.bitwarden.com
 BW_CLIENTID=user.…                # agents account API key; start logs in with it
 BW_CLIENTSECRET=…
@@ -221,7 +205,7 @@ curl -s -X POST "$BROKER_URL/mcp" \
 | `broker unlock-approvals` | Clear the lockout after 10 wrong passwords in an hour |
 | `broker status`, `broker doctor` | State of the running broker, setup checks |
 
-`passwd`, `ntfy`, `net`, `agent`, `auto`, `admin-token`, and `2fa` are not CLI commands. The panel at `http://127.0.0.1:8788/admin` does that work, and it also sets the Bitwarden server URL. The panel does not run arbitrary `bw` commands. It answers only on loopback.
+`passwd`, `ntfy`, `net`, `agent`, `auto`, `admin-token`, and `2fa` are not CLI commands (`ntfy` now points at the email settings). The panel at `http://127.0.0.1:8788/admin` does that work, and it also sets the Bitwarden server URL. The panel does not run arbitrary `bw` commands. It answers only on loopback.
 
 ### The pages on `127.0.0.1:8788`
 
@@ -253,11 +237,11 @@ The picture is the boundary. This is what each part can and cannot do.
 | Who | Can | Cannot |
 |---|---|---|
 | Agent, with its bearer token | Ask for one field. List names and field names. | Read a marked item, or `totp`, without approval. Open the admin panel. Use the admin token. |
-| Broker process | Unlock `bw`, hold `BW_SESSION` in memory, read the one approved field. | Show the value on the approval page, in the audit log, or in the ntfy push. |
+| Broker process | Unlock `bw`, hold `BW_SESSION` in memory, read the one approved field. | Show the value on the approval page, in the audit log, or in the approval email. |
 | Phone on the tailnet | Open the approval page and approve or deny. | Approve without the approval password. Approve a different request than the one in the link. |
-| ntfy server | See the item name, the field, the agent, and the reason. | See the value or the approval password. |
-| ntfy topic | Accept a publish only from the broker's write-only user. | Accept anonymous publish or read; accept a publish from the phone's read-only user. |
-| Broker log and admin panel | Show a pending approval link, and only when no ntfy is configured. Panel access needs the admin token and loopback. | Show the value or the approval password. |
+| SMTP relay | See the item name, the field, the agent, and the reason. | See the value or the approval password. |
+| Mailbox of the recipient | Hold the approval link until you open it. | Release a secret; the page still needs the approval password. |
+| Broker log and admin panel | Show a pending approval link, and only when no relay is configured. Panel access needs the admin token and loopback. | Show the value or the approval password. |
 | Anyone who can read the broker host | Read the config, the `bw` data directory, and the process memory. | — |
 
 Consequences, stated plainly:
@@ -277,11 +261,11 @@ What this does not protect against: an item you forgot to mark; you approving a 
 ## Where this is the wrong tool
 
 - You need the secret to stay out of the agent process. The agent receives the value. Prefer `broker-get --env` so it is not also printed.
-- Many people must approve, or each person has their own vault. There is one approval password and one ntfy topic.
+- Many people must approve, or each person has their own vault. There is one approval password and one approval inbox.
 - The agent must keep working while you are offline. A request dies at 120 seconds, and a restart cancels it.
 - You want a password-manager UI, or the agent must create or edit vault items. The agent API is read-only, one field at a time.
 - The value is binary, longer than 4 KB, or not UTF-8 text. Those are refused (`value_too_large`).
-- You want the public ntfy service, or the approval page on the public internet. Both are refused.
+- You want the approval link on a public page, or approvals without an email step. The page is refused on public addresses, and the link is the only way in.
 - The Bitwarden account logs in with `broker login` (an API key, or email + master password + two-step code). The broker does not do SSO sign-in.
 - High-frequency secrets (a session cookie that changes every minute, a one-time code you did not mean to hand to an agent). TOTP is allowed only as an explicit ask, and it is never automatic.
 - Replacing Bitwarden's own access control for humans. Humans keep using Bitwarden. This is the gate in front of agents.
@@ -291,7 +275,7 @@ What this does not protect against: an item you forgot to mark; you approving a 
 ## Limits
 
 - One approval, one secret, delivered once. Requests expire after 120 seconds, a restart cancels them all, and every 4 hours the broker force cleans the request store as a backstop: anything still in it is denied as expired and erased.
-- Every 4 hours the broker re-checks ntfy and the vault. A check that passes stays silent (the ntfy probe asks the server not to deliver it); when a check starts failing, one push goes out, and a check that keeps failing stays quiet. Each result shows on the admin panel's ntfy card.
+- Every 4 hours the broker re-checks the email relay and the vault. A check that passes stays silent (the relay probe sends no message); when a check starts failing, one message goes out, and a check that keeps failing stays quiet. Each result shows on the admin panel's notify card.
 - 3 wrong passwords deny the request. 10 in an hour lock all approvals.
 - 3 denials in 10 minutes suspend the agent until the panel resumes it.
 - At most 5 pending requests, and 20 new requests, per agent per 10 minutes.

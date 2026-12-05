@@ -39,7 +39,7 @@ BW_CLIENTID               user.<uuid> API key id of the agents account
 BW_CLIENTSECRET           API key secret of the agents account
 BW_MASTER_PASSWORD        master password of the agents account
 
-Optional: BROKER_NTFY_DOMAIN, BROKER_NTFY_URL, BROKER_NTFY_TOPIC, BROKER_NTFY_TOKEN. Leave all four empty to run without phone pushes. Approval links then go to the log and the admin panel.
+Optional: BROKER_EMAIL_HOST, BROKER_EMAIL_PORT, BROKER_EMAIL_USERNAME, BROKER_EMAIL_PASSWORD, BROKER_EMAIL_FROM, BROKER_EMAIL_TO. Leave all six empty to run without notifications. Approval links then go to the log and the admin panel.
 
 CLI (operator)
 broker start              read .env, log in, unlock, serve
@@ -50,7 +50,7 @@ broker lock               lock the vault in a running broker
 broker restart            stop the running broker; systemd or Docker starts it again from .env
 broker sync               sync the unlocked vault
 broker status             vault, approver, pending requests
-broker doctor             tailscale, ntfy, files, bw login
+broker doctor             tailscale, email, files, bw login
 broker unlock-approvals   clear the wrong-password lockout
 broker init               write a config from a terminal; "broker start" does this from .env
 broker version

@@ -87,13 +87,13 @@ func (s *Server) overview(r *http.Request) guidePage {
 	b.WriteString(rowHTML("Admin panel", "Agents, notifications, authenticator marks and the approval password.", "/admin", "Open the admin panel"))
 	b.WriteString(rowHTML("Phone page", "The link your phone opens when a request arrives.", s.ApproverBase(), ""))
 	b.WriteString(rowHTML("Agent API", "Where agents send their requests.", cfg.Agent.Listen, ""))
-	b.WriteString(rowHTML("Notifications", "The ntfy topic the approval requests go to.", cfg.Ntfy.Topic, ""))
+	b.WriteString(rowHTML("Notifications", "The email relay the approval requests go to.", cfg.Email.Host+":"+itoa(cfg.Email.Port)+" · to "+cfg.Email.To, ""))
 	b.WriteString(`</div>`)
 
 	b.WriteString(`<h2>How a request moves</h2><div class="card">
 <div class="row"><div class="grow"><div class="t">1 · The agent asks</div><div class="d">One field of one item, with a reason. Nothing else in the body.</div></div></div>
 <div class="row"><div class="grow"><div class="t">2 · The broker checks</div><div class="d">An item that is not on the authenticator list is returned at once. totp always waits. So do the rate limit and the suspension list.</div></div></div>
-<div class="row"><div class="grow"><div class="t">3 · You approve</div><div class="d">A marked item sends a push to your phone. You read the reason and type the approval password and the authenticator code.</div></div></div>
+<div class="row"><div class="grow"><div class="t">3 · You approve</div><div class="d">A marked item sends an approval email to your inbox. You open the link, read the reason, and type the approval password and the authenticator code.</div></div></div>
 <div class="row"><div class="grow"><div class="t">4 · The value returns</div><div class="d">One value, once, in a fixed JSON shape. The agent never sees the vault.</div></div></div>
 </div>`)
 

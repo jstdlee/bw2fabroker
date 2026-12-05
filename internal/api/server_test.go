@@ -66,13 +66,13 @@ func (f *fakeNotifier) lastLink(t *testing.T) string {
 }
 
 type env struct {
-	t     *testing.T
-	srv   *Server
-	vault *vaulttest.Fake
-	ntfy  *fakeNotifier
-	token string
-	cfg   *config.Config
-	logs  *bytes.Buffer
+	t      *testing.T
+	srv    *Server
+	vault  *vaulttest.Fake
+	notify *fakeNotifier
+	token  string
+	cfg    *config.Config
+	logs   *bytes.Buffer
 }
 
 var pwHash = func() string {
@@ -110,7 +110,7 @@ func newEnv(t *testing.T) *env {
 	s.Expiry = 2 * time.Second
 	s.Hold = 300 * time.Millisecond
 	s.SetApproverBase("http://100.64.0.1:8787")
-	return &env{t: t, srv: s, vault: v, ntfy: n, token: tok, cfg: cfg, logs: &logs}
+	return &env{t: t, srv: s, vault: v, notify: n, token: tok, cfg: cfg, logs: &logs}
 }
 
 // agent calls the agent handler and checks that the body follows the contract exactly.
@@ -207,7 +207,7 @@ func TestApproveFlow(t *testing.T) {
 	if w := e.wait(id); w.Status != contract.StatusPending {
 		t.Fatalf("want pending, got %+v", w)
 	}
-	link := e.ntfy.lastLink(t)
+	link := e.notify.lastLink(t)
 
 	st, page := e.approver("GET", link, nil, phone)
 	if st != 200 || !strings.Contains(page, "staging-db") || !strings.Contains(page, idDB) || !strings.Contains(page, reason) {
@@ -242,7 +242,7 @@ func TestDenyAndSuspend(t *testing.T) {
 	e := newEnv(t)
 	for i := 0; i < SuspendDenials; i++ {
 		r := e.create("staging-db", "username")
-		_, page := e.approver("POST", e.ntfy.lastLink(t)+"/deny", url.Values{}, phone)
+		_, page := e.approver("POST", e.notify.lastLink(t)+"/deny", url.Values{}, phone)
 		if !strings.Contains(page, "Denied") {
 			t.Fatalf("deny page: %s", page)
 		}
@@ -269,7 +269,7 @@ func TestExpiry(t *testing.T) {
 		t.Fatalf("want expired, got %+v", w)
 	}
 	// The link no longer approves.
-	_, page := e.approver("POST", e.ntfy.lastLink(t)+"/approve", url.Values{"password": {approve}}, phone)
+	_, page := e.approver("POST", e.notify.lastLink(t)+"/approve", url.Values{"password": {approve}}, phone)
 	if !strings.Contains(page, "expired") {
 		t.Fatalf("expired link page: %s", page)
 	}
@@ -278,7 +278,7 @@ func TestExpiry(t *testing.T) {
 func TestPasswordErrors(t *testing.T) {
 	e := newEnv(t)
 	r := e.create("staging-db", "password")
-	link := e.ntfy.lastLink(t)
+	link := e.notify.lastLink(t)
 	for i := 0; i < MaxPasswordErrors; i++ {
 		e.approver("POST", link+"/approve", url.Values{"password": {"nope"}}, phone)
 	}
@@ -293,7 +293,7 @@ func TestPasswordErrors(t *testing.T) {
 		if r.Status != contract.StatusPending {
 			t.Fatalf("create: %+v", r)
 		}
-		l := e.ntfy.lastLink(t)
+		l := e.notify.lastLink(t)
 		for i := 0; i < MaxPasswordErrors && !e.srv.ApprovalsLocked(); i++ {
 			e.approver("POST", l+"/approve", url.Values{"password": {"nope"}}, phone)
 		}
@@ -356,7 +356,7 @@ func TestValueTooLarge(t *testing.T) {
 	e := newEnv(t)
 	for _, f := range []string{"password", "username"} {
 		r := e.create("big", f)
-		e.approver("POST", e.ntfy.lastLink(t)+"/approve", e.approveForm(), phone)
+		e.approver("POST", e.notify.lastLink(t)+"/approve", e.approveForm(), phone)
 		if w := e.wait(*r.RequestID); code(w) != contract.CodeValueTooLarge || w.Value != nil {
 			t.Fatalf("%s: want value_too_large, got %+v", f, w)
 		}
@@ -398,9 +398,9 @@ func TestLockedStates(t *testing.T) {
 	}
 	e.srv.SetApproverBase("http://100.64.0.1:8787")
 
-	e.ntfy.err = errors.New("ntfy down")
+	e.notify.err = errors.New("relay down")
 	if r := e.create("staging-db", "password"); code(r) != contract.CodeLocked {
-		t.Fatalf("ntfy down: %+v", r)
+		t.Fatalf("relay down: %+v", r)
 	}
 	if e.srv.Store.Len() != 1 { // only the expired one above, kept for late waiters
 		t.Fatalf("failed push left a request: %d", e.srv.Store.Len())
@@ -466,7 +466,7 @@ func panelLink(t *testing.T, body string) string {
 func TestListenersAreSeparate(t *testing.T) {
 	e := newEnv(t)
 	e.create("staging-db", "password")
-	link := e.ntfy.lastLink(t)
+	link := e.notify.lastLink(t)
 	// The agent listener has no approver routes: it answers with the contract, never a page.
 	if r, raw := e.agent("POST", link+"/approve", "password="+approve, e.token); r.Status != contract.StatusRejected || strings.Contains(raw, "html") {
 		t.Fatalf("approver route on agent listener: %s", raw)
@@ -490,7 +490,7 @@ func TestListenersAreSeparate(t *testing.T) {
 func TestAllowLoopbackIsOptIn(t *testing.T) {
 	e := newEnv(t)
 	e.create("staging-db", "password")
-	link := e.ntfy.lastLink(t)
+	link := e.notify.lastLink(t)
 	if st, _ := e.approver("GET", link, nil, "127.0.0.1:9"); st != http.StatusForbidden {
 		t.Fatalf("loopback without demo flag: %d", st)
 	}

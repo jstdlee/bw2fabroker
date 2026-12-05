@@ -11,14 +11,14 @@ func TestHealthWatch(t *testing.T) {
 	if m := w.Tick(""); m != nil {
 		t.Fatalf("first passing check pushed: %v", m)
 	}
-	m := w.Tick("ntfy unreadable: ntfy answered 503")
+	m := w.Tick("notify probe failed: the relay answered 503")
 	if m == nil {
 		t.Fatal("ok-to-bad transition pushed nothing")
 	}
 	if m.Title != "bw2fabroker check failed" {
 		t.Fatalf("push title = %q", m.Title)
 	}
-	if m.Body != "ntfy unreadable: ntfy answered 503" || m.Priority != 4 || len(m.Tags) != 1 || m.Tags[0] != "warning" {
+	if m.Body != "notify probe failed: the relay answered 503" {
 		t.Fatalf("push body wrong: %v", m)
 	}
 	if m := w.Tick("vault locked"); m != nil {
@@ -43,7 +43,7 @@ func TestHealthWatch(t *testing.T) {
 // failing first check pushes even though nothing passed before it.
 func TestHealthWatchFirstTick(t *testing.T) {
 	w := &HealthWatch{}
-	if m := w.Tick("ntfy unreadable: refused"); m == nil {
+	if m := w.Tick("notify probe failed: refused"); m == nil {
 		t.Fatal("a bad first check pushed nothing")
 	}
 }

@@ -18,11 +18,13 @@ BW_SERVER=https://vault.bitwarden.com
 BW_CLIENTID=user....
 BW_CLIENTSECRET=...
 BW_MASTER_PASSWORD=...
-# optional; leave all four empty to run without notifications
-BROKER_NTFY_URL=https://ntfy.example.com
-BROKER_NTFY_DOMAIN=ntfy.example.com
-BROKER_NTFY_TOPIC=bw-approvals
-BROKER_NTFY_TOKEN=...
+# optional; leave all six empty to run without notifications
+BROKER_EMAIL_HOST=smtp.example.com
+BROKER_EMAIL_PORT=465
+BROKER_EMAIL_USERNAME=you@example.com
+BROKER_EMAIL_PASSWORD=...
+BROKER_EMAIL_FROM=broker@example.com
+BROKER_EMAIL_TO=you@example.com
 ```
 
 ```sh
@@ -36,10 +38,10 @@ The admin panel is `http://127.0.0.1:8788/admin` with `BROKER_ADMIN_TOKEN`. Add 
 
 `broker login`, `broker unlock`, `broker lock`, `broker restart`, `broker status`, and `broker doctor` are the operator commands (`docker compose exec broker broker …`). Restart exits the process; Compose starts it again and start unlocks from `.env`.
 
-ntfy settings come from `.env` as `BROKER_NTFY_URL`, `BROKER_NTFY_DOMAIN`, `BROKER_NTFY_TOPIC`, and
-`BROKER_NTFY_TOKEN` (or `BROKER_NTFY_TOKEN_FILE`). Leave all four empty to run without
-notifications. The server must be `https` on that domain, and the topic must reject requests with
-no bearer token; `broker start` and `broker doctor` probe both before serving.
+Email settings come from `.env` as `BROKER_EMAIL_HOST`, `BROKER_EMAIL_PORT`, `BROKER_EMAIL_USERNAME`,
+`BROKER_EMAIL_PASSWORD` (or `BROKER_EMAIL_PASSWORD_FILE`), `BROKER_EMAIL_FROM`, and `BROKER_EMAIL_TO`.
+Leave all six empty to run without notifications. The relay is probed at startup: a relay that does
+not answer is a loud warning, not a failed start, and `broker doctor` reports the same check.
 
 ## Agents
 

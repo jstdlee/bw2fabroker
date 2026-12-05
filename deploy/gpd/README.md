@@ -22,7 +22,7 @@ by `bun .../.noop/app/src/cli.ts daemon`.
 
 | File | Mode | Holds |
 |---|---|---|
-| `.env` at the repository root | 0600 | the only credential file: approval password, admin token, ntfy, `BW_SERVER`, `BW_CLIENTID`, `BW_CLIENTSECRET`, `BW_MASTER_PASSWORD` |
+| `.env` at the repository root | 0600 | the only credential file: approval password, admin token, email relay, `BW_SERVER`, `BW_CLIENTID`, `BW_CLIENTSECRET`, `BW_MASTER_PASSWORD` |
 | `deploy/gpd/agents.env` | 0600 | per-agent bearer tokens (`name<TAB>token`) |
 | volume `/data/config/config.toml` | 0600 | config; secrets hashed or already in `.env` |
 | volume `/data/config/audit.jsonl` | 0600 | decisions, no values, 7 days |
@@ -50,21 +50,13 @@ docker exec bw2fabroker broker login     # only to replace the API key already i
 
 ## Phone
 
-Subscribe the ntfy app to topic `bw2fabroker` on `https://ntfy.ohmyai.xyz`.
+The approval request arrives as email on the phone's mail app, sent through the relay in `.env`
+(`BROKER_EMAIL_*`). The link in that mail opens the approval page, which still needs the approval
+password.
 
-The topic is restricted to one publisher and one reader:
-
-| User | ntfy permission on `bw2fabroker` |
-|---|---|
-| `bw2fabroker` | write-only (the broker's token; it cannot read its own topic) |
-| `kid` | read-only (the phone; the wider `*` read-write does not apply to this topic) |
-| `*` (anonymous) | denied |
-
-ntfy applies the most specific rule, so `kid`'s `*` grant does not re-open the topic. Confirm with
-`docker exec ntfy ntfy access`, then `broker doctor`; the panel's **Send a test notification**
-runs the same probes and delivers one push. Re-apply the whole set with
-`NTFY_URL=https://ntfy.ohmyai.xyz NTFY_READER=kid deploy/ntfy/provision.sh` (it mints a new token
-and prints `BROKER_NTFY_*`; restart the broker to pick it up).
+Check the relay with `broker doctor`; the panel's **Send a test notification** runs the same probe
+and delivers one message to the `BROKER_EMAIL_TO` recipients. Restart the broker after changing the
+relay settings so `.env` is read again.
 
 ## Agents
 
@@ -102,7 +94,7 @@ retries it, and the vault is locked until `broker unlock`.
 
 ## Notes
 
-- Notifications are optional. Clearing the four `[ntfy]` values (or the `BROKER_NTFY_*` keys) keeps
+- Notifications are optional. Clearing the `[email]` values (or the `BROKER_EMAIL_*` keys) keeps
   the broker running; approval links then go to `docker logs bw2fabroker` and to the panel section
   "Waiting for approval". A partly filled set is refused at startup.
 - `broker init` needs a TTY for the approval password and ignores

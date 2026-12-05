@@ -20,11 +20,13 @@ BW_SERVER=https://vault.bitwarden.com
 BW_CLIENTID=user.…             # agents account API key
 BW_CLIENTSECRET=…
 BW_MASTER_PASSWORD=…           # agents account master password
-# optional notifications; leave all four empty to run without them
-BROKER_NTFY_DOMAIN=ntfy.example.com
-BROKER_NTFY_URL=https://ntfy.example.com
-BROKER_NTFY_TOPIC=bw-approvals
-BROKER_NTFY_TOKEN=…
+# optional notifications; leave all six empty to run without them
+BROKER_EMAIL_HOST=smtp.example.com
+BROKER_EMAIL_PORT=465
+BROKER_EMAIL_USERNAME=you@example.com
+BROKER_EMAIL_PASSWORD=…           # or BROKER_EMAIL_PASSWORD_FILE
+BROKER_EMAIL_FROM=broker@example.com
+BROKER_EMAIL_TO=you@example.com   # comma-separated recipients
 ```
 
 `docker compose -f deploy/gpd/compose.yml up -d` is the deploy on this host. `deploy/docker/compose.yml` loads the same file.
@@ -40,7 +42,7 @@ BROKER_NTFY_TOKEN=…
 | `broker restart` | Stop the process. systemd (`Restart=always`) or Compose (`restart: unless-stopped`) starts it again, and start unlocks from `.env`. |
 | `broker sync` | Sync an unlocked vault. |
 | `broker status` | Vault, approver, pending requests. |
-| `broker doctor` | Tailscale, ntfy, file modes, and whether bw is logged in. |
+| `broker doctor` | Tailscale, the email relay, file modes, and whether bw is logged in. |
 | `broker unlock-approvals` | Clear the wrong-password lockout. |
 
 Inside the container the same commands are `docker exec bw2fabroker broker …`. The container already has the Compose environment, so login and unlock do not prompt when the keys are set.

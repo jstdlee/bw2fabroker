@@ -2,28 +2,17 @@ package config
 
 import (
 	"errors"
-	"net/url"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/jstdlee/bw2fabroker/internal/auth"
-	"github.com/jstdlee/bw2fabroker/internal/notify"
 )
-
-// firstEnv returns the value of the first name that is set and not empty.
-func firstEnv(names ...string) string {
-	for _, n := range names {
-		if v := os.Getenv(n); v != "" {
-			return v
-		}
-	}
-	return ""
-}
 
 // ApplyEnv copies credentials and bind settings from the environment when they are set.
 // A password is re-hashed only when it does not match the stored hash. Tokens are stored
-// only as hashes, except the ntfy bearer token, which has to be sent to ntfy.
+// only as hashes, except the email relay password, which has to be sent to the relay.
 func ApplyEnv(c *Config) (bool, error) {
 	changed := false
 	set := func() { changed = true }
@@ -47,40 +36,56 @@ func ApplyEnv(c *Config) (bool, error) {
 			set()
 		}
 	}
-	if d := os.Getenv("BROKER_NTFY_DOMAIN"); d != "" && c.Ntfy.OwnDomain != d {
-		if err := notify.CheckOwnDomain(d); err != nil {
-			return false, err
-		}
-		c.Ntfy.OwnDomain = d
+	if h := os.Getenv("BROKER_EMAIL_HOST"); h != "" && c.Email.Host != h {
+		c.Email.Host = h
 		set()
 	}
-	u := firstEnv("BROKER_NTFY_URL", "NTFY_URL")
-	if u != "" && c.Ntfy.URL != u {
-		c.Ntfy.URL = u
-		set()
-		if c.Ntfy.OwnDomain == "" {
-			if parsed, err := url.Parse(u); err == nil {
-				c.Ntfy.OwnDomain = parsed.Hostname()
-			}
+	if p := os.Getenv("BROKER_EMAIL_PORT"); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return false, fmt.Errorf("BROKER_EMAIL_PORT %q is not a port number: %w", p, err)
+		}
+		if c.Email.Port != n {
+			c.Email.Port = n
+			set()
 		}
 	}
-	if t := firstEnv("BROKER_NTFY_TOPIC", "NTFY_TOPIC"); t != "" && c.Ntfy.Topic != t {
-		c.Ntfy.Topic = t
+	if u := os.Getenv("BROKER_EMAIL_USERNAME"); u != "" && c.Email.Username != u {
+		c.Email.Username = u
 		set()
 	}
-	tok := strings.TrimSpace(firstEnv("BROKER_NTFY_TOKEN", "NTFY_TOKEN"))
-	if tok == "" {
-		if p := os.Getenv("BROKER_NTFY_TOKEN_FILE"); p != "" {
+	pw := os.Getenv("BROKER_EMAIL_PASSWORD")
+	if pw == "" {
+		if p := os.Getenv("BROKER_EMAIL_PASSWORD_FILE"); p != "" {
 			b, err := os.ReadFile(p)
 			if err != nil {
 				return false, err
 			}
-			tok = strings.TrimSpace(string(b))
+			pw = strings.TrimSpace(string(b))
 		}
 	}
-	if tok != "" && c.Ntfy.Token != tok {
-		c.Ntfy.Token = tok
+	if pw != "" && c.Email.Password != pw {
+		c.Email.Password = pw
 		set()
+	}
+	if f := os.Getenv("BROKER_EMAIL_FROM"); f != "" && c.Email.From != f {
+		c.Email.From = f
+		set()
+	}
+	if t := os.Getenv("BROKER_EMAIL_TO"); t != "" && c.Email.To != t {
+		c.Email.To = t
+		set()
+	}
+	if m := os.Getenv("BROKER_EMAIL_TLS_MODE"); m != "" {
+		switch m {
+		case "tls", "starttls", "none":
+		default:
+			return false, errors.New("BROKER_EMAIL_TLS_MODE must be tls, starttls, or none")
+		}
+		if c.Email.TLSMode != m {
+			c.Email.TLSMode = m
+			set()
+		}
 	}
 	if h := os.Getenv("BROKER_BIND_HOST"); h != "" && c.Approver.BindHost != h {
 		c.Approver.BindHost = h

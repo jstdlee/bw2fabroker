@@ -10,8 +10,8 @@ import (
 )
 
 // ensureConfig loads the config, creating it from the environment when the file
-// is missing. The approval password, admin token, ntfy settings, and vault server
-// come from the working directory .env. Nothing is read from the terminal.
+// is missing. The approval password, admin token, email relay settings, and vault
+// server come from the working directory .env. Nothing is read from the terminal.
 func ensureConfig() (string, *config.Config, error) {
 	p := config.Path()
 	if !config.Exists(p) {
