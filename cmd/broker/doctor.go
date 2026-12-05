@@ -87,7 +87,7 @@ func cmdDoctor() error {
 	if s, err := bw.Status(ctx); err != nil {
 		bad("bw: " + err.Error())
 	} else if s == "unauthenticated" {
-		bad("bw is not logged in; run `broker login` as this user with the agents account (Docker: docker exec -it <container> broker login)")
+		bad("bw is not logged in; set BW_CLIENTID, BW_CLIENTSECRET, and BW_MASTER_PASSWORD in the working directory .env, then run `broker start` or `broker restart`")
 	} else {
 		line := "bw is logged in (" + s + ")"
 		if email, err := bw.Account(ctx); err == nil && email != "" {

@@ -1,6 +1,7 @@
 # gpd deployment: host networking, so the broker binds gpd's tailnet address
 # (100.122.160.125) and reuses the host tailscaled. No second tailnet node, no TS_AUTHKEY.
 # The panel stays on loopback: http://127.0.0.1:8788/admin
+# Credentials are the repo-root .env only. There is no deploy/gpd/.env.
 name: bw2fabroker
 
 services:
@@ -9,7 +10,7 @@ services:
     container_name: bw2fabroker
     network_mode: host
     env_file:
-      - .env
+      - ../../.env
     environment:
       BROKER_CONFIG: /data/config/config.toml
       BITWARDENCLI_APPDATA_DIR: /data/bw

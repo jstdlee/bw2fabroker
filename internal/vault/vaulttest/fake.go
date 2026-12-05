@@ -39,6 +39,12 @@ func (f *Fake) Unlock(_ context.Context, pw string) error {
 	return nil
 }
 
+func (f *Fake) Lock() {
+	f.mu.Lock()
+	f.Locked = true
+	f.mu.Unlock()
+}
+
 func (f *Fake) Sync(context.Context) error { return nil }
 
 func (f *Fake) find(item string) ([]Item, error) {

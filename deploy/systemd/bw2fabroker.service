@@ -9,6 +9,8 @@ Type=simple
 User=broker
 Group=broker
 Environment=BROKER_CONFIG=/etc/bw2fabroker/config.toml
+# Host install only. Docker uses the repository-root .env via compose, not this path.
+# Do not keep both files filled in. broker start reads this file, logs in, and unlocks.
 Environment=HOME=/var/lib/bw2fabroker
 Environment=BITWARDENCLI_APPDATA_DIR=/var/lib/bw2fabroker/bw
 ExecStart=/usr/local/bin/broker start

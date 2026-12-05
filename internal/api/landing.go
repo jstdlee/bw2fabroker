@@ -84,7 +84,7 @@ func (s *Server) overview(r *http.Request) guidePage {
 	b.WriteString(`</div>`)
 
 	b.WriteString(`<h2>Where things are</h2><div class="card">`)
-	b.WriteString(rowHTML("Admin panel", "Agents, notifications, auto rules and the approval password.", "/admin", "Open the admin panel"))
+	b.WriteString(rowHTML("Admin panel", "Agents, notifications, authenticator marks and the approval password.", "/admin", "Open the admin panel"))
 	b.WriteString(rowHTML("Phone page", "The link your phone opens when a request arrives.", s.ApproverBase(), ""))
 	b.WriteString(rowHTML("Agent API", "Where agents send their requests.", cfg.Agent.Listen, ""))
 	b.WriteString(rowHTML("Notifications", "The ntfy topic the approval requests go to.", cfg.Ntfy.Topic, ""))
@@ -92,8 +92,8 @@ func (s *Server) overview(r *http.Request) guidePage {
 
 	b.WriteString(`<h2>How a request moves</h2><div class="card">
 <div class="row"><div class="grow"><div class="t">1 · The agent asks</div><div class="d">One field of one item, with a reason. Nothing else in the body.</div></div></div>
-<div class="row"><div class="grow"><div class="t">2 · The broker checks</div><div class="d">The item, the field, the auto rules, the rate limit and the suspension list.</div></div></div>
-<div class="row"><div class="grow"><div class="t">3 · You approve</div><div class="d">A push lands on your phone. You read the reason and type the approval password.</div></div></div>
+<div class="row"><div class="grow"><div class="t">2 · The broker checks</div><div class="d">An item that is not on the authenticator list is returned at once. totp always waits. So do the rate limit and the suspension list.</div></div></div>
+<div class="row"><div class="grow"><div class="t">3 · You approve</div><div class="d">A marked item sends a push to your phone. You read the reason and type the approval password and the authenticator code.</div></div></div>
 <div class="row"><div class="grow"><div class="t">4 · The value returns</div><div class="d">One value, once, in a fixed JSON shape. The agent never sees the vault.</div></div></div>
 </div>`)
 
@@ -214,18 +214,19 @@ func (s *Server) mcpGuide(r *http.Request) guidePage {
 func (s *Server) apiGuide(r *http.Request) guidePage {
 	var b strings.Builder
 	b.WriteString(`<h2>Endpoints</h2><div class="card"><table><thead><tr><th>Method and path</th><th>Body</th><th>Result</th></tr></thead><tbody>
+<tr><td><code>GET /health</code></td><td>none, no token</td><td>setup, CLI, and API guidance for an agent. Not a secret.</td></tr>
 <tr><td><code>POST /v1/requests</code></td><td><code>{"item","field","reason"}</code></td><td>the four-key object</td></tr>
 <tr><td><code>GET /v1/requests/{id}/wait</code></td><td>none</td><td>the four-key object, until it is final</td></tr>
 <tr><td><code>GET /v1/items</code></td><td>none</td><td><code>{"items":[{"id","name","folder","fields"}]}</code></td></tr>
 <tr><td><code>GET /v1/search?q=</code></td><td>none</td><td>the same, matched by name</td></tr>
 </tbody></table></div>`)
 
-	b.WriteString(`<h2>The response</h2><div class="card"><div class="row"><div class="grow"><div class="t">Always four keys</div><div class="d">A client that sees anything else must ignore the answer.</div></div></div></div>
+	b.WriteString(`<h2>The response</h2><div class="card"><div class="row"><div class="grow"><div class="t">Secret responses have four keys</div><div class="d"><code>GET /health</code> is the exception: it is the setup guide. Every other agent response is the four-key object. A client that sees anything else on those routes must ignore the answer.</div></div></div></div>
 <pre><code>{"request_id":"...","status":"approved","code":null,"value":"..."}</code></pre>`)
 
 	b.WriteString(`<h2>Status and code</h2><div class="card"><table><thead><tr><th>Status</th><th>Codes</th><th>Means</th></tr></thead><tbody>
 <tr><td><code>pending</code></td><td>—</td><td>Waiting for you. The request expires after 120 seconds.</td></tr>
-<tr><td><code>approved</code></td><td><code>auto</code> or empty</td><td>The value is in the response, once. The code is <code>auto</code> when an auto rule answered it, and empty when you approved it on the phone.</td></tr>
+<tr><td><code>approved</code></td><td><code>auto</code> or empty</td><td>The value is in the response, once. The code is <code>auto</code> when the item was not marked for approval, and empty when you approved it on the phone.</td></tr>
 <tr><td><code>denied</code></td><td><code>denied_by_user</code>, <code>expired</code>, <code>too_many_password_errors</code>, <code>unknown_request</code></td><td>You said no, or the request went away.</td></tr>
 <tr><td><code>rejected</code></td><td><code>bad_request</code>, <code>unknown_item</code>, <code>ambiguous_item</code>, <code>field_not_allowed</code>, <code>value_too_large</code>, <code>locked</code>, <code>rate_limited</code>, <code>suspended</code>, <code>unauthorized</code>, <code>internal_error</code></td><td>The broker refused before asking you.</td></tr>
 </tbody></table></div>`)

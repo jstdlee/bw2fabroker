@@ -14,7 +14,7 @@ Date: 2026-11-07
 - Self-hosted server or Bitwarden cloud. → Both supported (§8).
 - Broker runs `bw serve` on localhost. → **Changed**: `bw serve` has no authentication, so any local
   process could read the whole vault without approval. The broker runs `bw get` per request (§8).
-- Per-item policy "auto" or "ask". → Kept, in the broker config by item id, never for `totp` (§6).
+- Per-item policy "auto" or "ask". → Changed: unmarked items are auto; authenticator-marked items ask. `totp` always asks (§6).
 - Push to the phone, then approve. → ntfy on your own domain, approval password on a tailnet page
   (§5, §7).
 - Short expiry and a log of every request. → 120 s, one secret per approval, JSON audit log (§9).
@@ -140,14 +140,12 @@ fixed codes) and turns anything else into `rejected` / `internal_error`:
   approvals until `broker unlock-approvals` **[R6]**.
 - Headers: `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
 
-### 6. Policy: `auto` and `ask`
+### 6. Policy: ask only when marked
 
-- Default for every item: **ask**.
-- An auto rule in the admin panel marks an item as **auto**: returned at once with
-  `code: "auto"`, an audit line, and an informational push. The list is in the broker config by item
-  id, never as a tag in the vault **[R4]**.
-- The **`totp` field is never auto**; the admin panel refuses it **[R16]**. A request for
-  `password` and `totp` of the same item within 10 minutes is flagged on the approval page.
+- Default for every item: **auto**. Returned at once with `code: "auto"`, an audit line, and an informational push.
+- An item id on the authenticator list (`twofa.items`) **asks**. The phone page requires the approval password and the authenticator code.
+- The **`totp` field is never auto**, even on an unmarked item **[R16]**.
+- A saved `auto` rule does not grant or deny access. It stays in the file so old configs still load.
 
 ### 7. Notification: own ntfy domain only **[R20]**
 
@@ -243,7 +241,7 @@ password, the HMAC key, and a loopback admin token (printed once, `admin.server`
 `broker start`, `unlock`, `unlock-approvals`, `status`, and `doctor` are the only other commands.
 
 The panel, and only the panel, changes the approval password, ntfy settings, bind address, agent
-HTTP listen address, agents, auto rules, and authenticator enrollment, and resumes a suspended agent.
+HTTP listen address, agents, and authenticator enrollment, and resumes a suspended agent.
 It does not run arbitrary `bw` commands. It answers only on loopback. The admin token is not an
 agent access token.
 

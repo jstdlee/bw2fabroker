@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/jstdlee/bw2fabroker/internal/config"
 )
 
 // dotEnvTemplate is the credential file the broker reads at startup. It is written by
@@ -28,8 +30,13 @@ BROKER_NTFY_TOKEN=
 # Bitwarden server: Bitwarden cloud, Vaultwarden, or your own self-hosted server.
 BW_SERVER=https://vault.bitwarden.com
 
-# The master password of the agents account. It unlocks the vault at startup.
-# Leave it empty to unlock with "broker unlock" instead.
+# Agents-account API key. "broker start" logs in with these. No separate bw login.
+BW_CLIENTID=
+BW_CLIENTSECRET=
+
+# Master password of the agents account. "broker start" unlocks with it.
+# It is not the approval password. Leave it empty only when you will type it
+# into "broker unlock" on a running broker.
 BW_MASTER_PASSWORD=
 
 # Where the phone and the agents connect. Uncomment and set what you need.
@@ -57,4 +64,11 @@ func writeDotEnv(dir string) (string, bool, error) {
 		return "", false, fmt.Errorf("write %s: %w", path, err)
 	}
 	return path, true, nil
+}
+
+func loadAppEnv() error {
+	if _, _, err := config.LoadDotEnvFrom(config.AppDirs()...); err != nil {
+		return fmt.Errorf("credential file: %w", err)
+	}
+	return nil
 }

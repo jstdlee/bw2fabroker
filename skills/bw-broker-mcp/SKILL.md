@@ -5,7 +5,7 @@ description: Get one Bitwarden field through the bw2fabroker MCP server. Use whe
 
 # bw-broker MCP
 
-`broker-mcp` speaks MCP on stdin and stdout. It calls the broker HTTP API. The user approves on their phone. You do not see the vault.
+`broker-mcp` speaks MCP on stdin and stdout. It calls the broker HTTP API. The user approves a 2FA-tagged item on their phone. An unmarked item comes back at once. You do not see the vault. `GET $BROKER_URL/health` needs no token and describes setup, the CLI, and these tools. Operator commands are in [bw-broker-ops](../bw-broker-ops/SKILL.md).
 
 The process needs `BROKER_URL` and `BROKER_TOKEN` (or `BROKER_TOKEN_FILE`). A client config looks like this, with the token in the environment rather than in the arguments:
 
@@ -34,7 +34,7 @@ The process needs `BROKER_URL` and `BROKER_TOKEN` (or `BROKER_TOKEN_FILE`). A cl
 
 `request_field` waits for the user. `isError` is false only when `status` is `approved`.
 
-`item` is the id when you have it, else the exact name. `field` is `username`, `password`, `totp`, `uri`, `notes`, `custom:<name>`, `card:<part>`, `identity:<part>`, or `attachment:<file>`. `reason` is one line, at most 120 characters, no URL. The user reads it before approving. It must be true.
+`item` is the id when you have it, else the exact name. `field` is `username`, `password`, `totp`, `uri`, `notes`, `custom:<name>`, `card:<part>`, `identity:<part>`, or `attachment:<file>`. `reason` is one line, at most 120 characters, no URL. A marked item is read by the user before they approve. An unmarked item comes back at once. `totp` always waits. The reason must be true.
 
 Resources: `broker://contract` (the HTTP shape, no secrets), `broker://setup` (a ready-to-paste client configuration), `broker://fields` (the exact field names the broker accepts), and `broker://policy` (the rules an agent must follow). Prompts: `request-field` and `setup-mcp`. None of them returns a value. The value comes only from `request_field`.
 

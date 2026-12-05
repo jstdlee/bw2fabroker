@@ -27,6 +27,11 @@ func NewTOTPSecret() (secret, url string, err error) {
 	return secret, url, nil
 }
 
+// TOTPCode is the 6-digit code for secret at now.
+func TOTPCode(secret string, now time.Time) (string, error) {
+	return totpAt(secret, now)
+}
+
 // VerifyTOTP accepts the current code and one step either side.
 func VerifyTOTP(secret, code string, now time.Time) bool {
 	code = strings.TrimSpace(code)

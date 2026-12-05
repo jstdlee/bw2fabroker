@@ -194,7 +194,7 @@ func (s *Server) showRequest(w http.ResponseWriter, id, base, msg string) {
 	}
 	s.render(w, http.StatusOK, pageData{
 		Pending: true, Demo: s.AllowLoopback, Agent: v.Agent, ItemName: v.Item.Name, ItemID: v.Item.ID, Folder: v.Item.Folder,
-		Field: v.Field.String(), IsTOTP: v.Field.Kind == "totp", Need2FA: s.Config().Requires2FA(v.Item.ID), Reason: v.Reason, Base: base,
+		Field: v.Field.String(), IsTOTP: v.Field.Kind == "totp", Need2FA: s.Config().Requires2FA(v.Item.ID, v.Item.Name), Reason: v.Reason, Base: base,
 		SecondsLeft: max(left, 0), Message: msg,
 	})
 }
@@ -223,7 +223,7 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request, id, base string
 		s.showRequest(w, id, base, "Wrong password.")
 		return
 	}
-	if s.Config().Requires2FA(v.Item.ID) {
+	if s.Config().Requires2FA(v.Item.ID, v.Item.Name) {
 		secret := s.Config().TwoFA.Secret
 		code := strings.TrimSpace(r.PostForm.Get("code"))
 		if secret == "" || !auth.VerifyTOTP(secret, code, s.Now()) {

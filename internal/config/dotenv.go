@@ -42,9 +42,13 @@ func LoadDotEnv(path string) (string, int, error) {
 	return path, count, nil
 }
 
-// LoadDotEnvFrom tries each directory in order and loads the first .env it finds.
-// It returns the path it loaded ("" when no file was found) and how many variables it set.
+// LoadDotEnvFrom reads a .env from each directory, in order. The first file that
+// exists is the path it returns. Later files do not replace a name that is already
+// set, so the earliest directory wins and the others only fill gaps. A missing
+// file is skipped. It returns "" and 0 when no file was found.
 func LoadDotEnvFrom(dirs ...string) (string, int, error) {
+	loaded := ""
+	total := 0
 	for _, dir := range dirs {
 		if dir == "" {
 			continue
@@ -56,9 +60,16 @@ func LoadDotEnvFrom(dirs ...string) (string, int, error) {
 			}
 			return "", 0, fmt.Errorf("dotenv %s: %w", path, err)
 		}
-		return LoadDotEnv(path)
+		p, n, err := LoadDotEnv(path)
+		if err != nil {
+			return loaded, total, err
+		}
+		if loaded == "" {
+			loaded = p
+		}
+		total += n
 	}
-	return "", 0, nil
+	return loaded, total, nil
 }
 
 // parseDotEnv reads the key/value pairs of a .env file. Lines that are blank,

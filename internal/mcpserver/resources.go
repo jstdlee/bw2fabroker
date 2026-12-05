@@ -104,8 +104,8 @@ One field per request. The item is the id when you have it, else the exact name.
 const policyText = `Rules for every agent that uses this broker:
 
 1. One field per request. request_field asks for exactly one field of one item.
-2. The reason is one line, at most 120 characters, without a URL. The user reads it before approving,
-   so it must be true.
+2. The reason is one line, at most 120 characters, without a URL. It must be true. A marked item is
+   read by the user before they approve. An unmarked item is returned at once. totp always waits.
 3. denied and rejected are final. Do not retry, do not ask for another field of the same item, and do
    not look for the secret another way.
 4. The request expires after 120 seconds. An expired request is a denial, not a retry.

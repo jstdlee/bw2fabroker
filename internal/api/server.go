@@ -179,6 +179,17 @@ func (s *Server) UnlockVault(ctx context.Context, master string) error {
 	return nil
 }
 
+// LockVault forgets the in-memory session key.
+func (s *Server) LockVault() {
+	s.Vault.Lock()
+	s.audit("vault_locked", "")
+}
+
+// SyncVault refreshes the unlocked vault.
+func (s *Server) SyncVault(ctx context.Context) error {
+	return s.Vault.Sync(ctx)
+}
+
 // ClearApprovalLock ends the global password lockout.
 func (s *Server) ClearApprovalLock() {
 	s.approvalMu.Lock()
@@ -267,7 +278,8 @@ func (s *Server) push(m notify.Message) {
 
 // ---------------------------------------------------------------- agent API
 
-// AgentHandler serves /v1 only. Every response goes through contract.Write.
+// AgentHandler serves GET /health without a token, and /v1 plus /mcp with a bearer token.
+// Secret responses go through contract.Write. /health is the setup guide and is not a secret response.
 func (s *Server) AgentHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -300,6 +312,10 @@ func (s *Server) agentFromToken(r *http.Request) (string, bool) {
 }
 
 func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/health" {
+		s.serveHealth(w, r)
+		return
+	}
 	agent, ok := s.agentFromToken(r)
 	if !ok {
 		s.audit("unauthorized", "", slog.String("remote", r.RemoteAddr))
@@ -374,7 +390,7 @@ func (s *Server) create(ctx context.Context, agent string, r *http.Request) cont
 	s.audit("request", agent, base...)
 
 	cfg := s.Config()
-	if cfg.IsAuto(item.ID, field.String()) {
+	if cfg.IsAuto(item.ID, item.Name, field.String()) {
 		value, err := s.Vault.Read(ctx, item.ID, field)
 		if code := vaultCode(err); code != "" {
 			s.logVaultErr(agent, err, code)
@@ -385,7 +401,7 @@ func (s *Server) create(ctx context.Context, agent string, r *http.Request) cont
 			return contract.Rejected(id, contract.CodeValueTooLarge)
 		}
 		s.audit("delivered", agent, append(base, slog.String("code", "auto"))...)
-		s.push(notify.Message{Title: "Auto: " + agent + " read a secret", Body: agent + " read " + item.Name + " / " + field.String() + " (auto rule).", Priority: 2})
+		s.push(notify.Message{Title: "Auto: " + agent + " read a secret", Body: agent + " read " + item.Name + " / " + field.String() + " (not marked for approval).", Priority: 2})
 		return contract.Approved(id, value, contract.CodeAuto)
 	}
 

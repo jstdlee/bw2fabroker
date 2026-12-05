@@ -45,6 +45,7 @@ var (
 type Vault interface {
 	Unlocked() bool
 	Unlock(ctx context.Context, masterPassword string) error
+	Lock()
 	Resolve(ctx context.Context, item string) (Item, error)
 	// HasField checks that the field exists without returning its value.
 	HasField(ctx context.Context, itemID string, f contract.Field) error
@@ -120,6 +121,30 @@ func (b *BW) Login(ctx context.Context, apikey bool, clientID, clientSecret, ema
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("bw login: %w", err)
+	}
+	return nil
+}
+
+// LoginAPIKey runs `bw login --apikey` with no terminal. The client id and secret
+// are in the child's environment only. Use this when the working directory .env
+// already holds BW_CLIENTID and BW_CLIENTSECRET.
+func (b *BW) LoginAPIKey(ctx context.Context, clientID, clientSecret string) error {
+	if clientID == "" || clientSecret == "" {
+		return errors.New("BW_CLIENTID and BW_CLIENTSECRET are required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, b.Path, "login", "--apikey", "--nointeraction")
+	cmd.Env = b.env("BW_CLIENTID="+clientID, "BW_CLIENTSECRET="+clientSecret)
+	var errb bytes.Buffer
+	cmd.Stdout = &errb
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errb.String())
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return fmt.Errorf("bw login --apikey: %v: %s", err, msg)
 	}
 	return nil
 }

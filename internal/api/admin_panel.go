@@ -163,28 +163,24 @@ var adminPage = template.Must(template.New("admin").Parse(`<!doctype html>
 </div>
 </div>
 
-<h2>Auto rules</h2>
+<h2>Automatic access</h2>
 <div class="card">
+<div class="row">
+<div class="grow"><div class="t">Unmarked items</div><div class="d">An item that is not listed under Authenticator is returned to the agent at once. The totp field still asks.</div></div>
+</div>
 {{range .Rules}}
 <div class="row">
-<div class="grow"><div class="t"><code>{{.ItemID}}</code></div><div class="d">{{if .Field}}{{.Field}}{{else}}any field except totp{{end}}</div></div>
+<div class="grow"><div class="t"><code>{{.ItemID}}</code>{{if .Field}} · {{.Field}}{{end}}</div><div class="d">Old auto rule. It is not used. Access is decided by the authenticator list.</div></div>
 <div class="c"><form class="inline" method="post" action="/admin/auto/remove"><input type="hidden" name="item" value="{{.ItemID}}"><input type="hidden" name="field" value="{{.Field}}"><button class="quiet" type="submit">Remove</button></form></div>
 </div>
 {{end}}
-<div class="row">
-<div class="grow"><div class="t">Allow without asking</div><div class="d">These items are returned to the agent without a phone approval. A TOTP field is never automatic.</div></div>
-<div class="c"><form class="f tight" method="post" action="/admin/auto/add">
-<input name="item" placeholder="item id" required>
-<input name="field" placeholder="field" autocomplete="off">
-<button class="primary" type="submit">Add</button></form></div>
-</div>
 </div>
 
 <h2>Authenticator</h2>
 <div class="card">
 {{range .TwoFA}}
 <div class="row">
-<div class="grow"><div class="t"><code>{{.}}</code></div><div class="d">Asks for a code before this item is approved.</div></div>
+<div class="grow"><div class="t"><code>{{.}}</code></div><div class="d">This item waits for you. The phone asks for the approval password and a code.</div></div>
 <div class="c"><form class="inline" method="post" action="/admin/2fa/remove"><input type="hidden" name="item" value="{{.}}"><button class="quiet" type="submit">Stop asking</button></form></div>
 </div>
 {{end}}
@@ -193,9 +189,9 @@ var adminPage = template.Must(template.New("admin").Parse(`<!doctype html>
 <div class="c"><form class="inline" method="post" action="/admin/2fa/enroll"><button class="quiet" type="submit">Create secret</button></form></div>
 </div>
 <div class="row">
-<div class="grow"><div class="t">Require a code</div><div class="d">The item id that asks for a code before it is approved.</div></div>
+<div class="grow"><div class="t">Require approval</div><div class="d">Item id or exact name. Only this item waits for you. Every other item is granted without a phone prompt. totp still asks.</div></div>
 <div class="c"><form class="f tight" method="post" action="/admin/2fa/add">
-<input name="item" placeholder="item id" required>
+<input name="item" placeholder="item id or exact name" required>
 <button class="primary" type="submit">Add</button></form></div>
 </div>
 </div>
@@ -576,21 +572,21 @@ func (s *Server) adminAgentRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminAuto(w http.ResponseWriter, r *http.Request, add bool) {
-	s.adminMutate(w, r, "Auto rules saved.", func(c *config.Config) error {
+	if add {
+		s.adminHome(w, r, "Unmarked items are already returned without asking. Add the item under Authenticator to require approval.", "bad")
+		return
+	}
+	s.adminMutate(w, r, "Old auto rule removed.", func(c *config.Config) error {
 		item := strings.TrimSpace(r.PostForm.Get("item"))
 		field := strings.TrimSpace(r.PostForm.Get("field"))
-		if add {
-			c.Auto = append(c.Auto, config.AutoRule{ItemID: item, Field: field})
-		} else {
-			var next []config.AutoRule
-			for _, rule := range c.Auto {
-				if rule.ItemID == item && rule.Field == field {
-					continue
-				}
-				next = append(next, rule)
+		var next []config.AutoRule
+		for _, rule := range c.Auto {
+			if rule.ItemID == item && rule.Field == field {
+				continue
 			}
-			c.Auto = next
+			next = append(next, rule)
 		}
+		c.Auto = next
 		return c.Validate()
 	})
 }

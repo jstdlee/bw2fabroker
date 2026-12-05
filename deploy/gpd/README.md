@@ -22,38 +22,31 @@ by `bun .../.noop/app/src/cli.ts daemon`.
 
 | File | Mode | Holds |
 |---|---|---|
-| `deploy/gpd/.env` | 0600 | approval password, admin token, ntfy URL/topic/token, `BW_SERVER` |
+| `.env` at the repository root | 0600 | the only credential file: approval password, admin token, ntfy, `BW_SERVER`, `BW_CLIENTID`, `BW_CLIENTSECRET`, `BW_MASTER_PASSWORD` |
 | `deploy/gpd/agents.env` | 0600 | per-agent bearer tokens (`name<TAB>token`) |
 | volume `/data/config/config.toml` | 0600 | config; secrets hashed or already in `.env` |
 | volume `/data/config/audit.jsonl` | 0600 | decisions, no values, 7 days |
 | volume `/data/bw` | 0700 | `bw` data dir and its session |
 
-The approval password is generated. Read it with
-`grep BROKER_APPROVAL_PASSWORD deploy/gpd/.env` and save it in the phone's password manager;
+`deploy/gpd/compose.yml` loads the repository `.env`. There is no `deploy/gpd/.env`. `broker start` logs the agents account in and unlocks when the Bitwarden lines are filled. `docker compose -f deploy/gpd/compose.yml up -d` is the deploy.
+
+The approval password is already in that file. Read it with
+`grep BROKER_APPROVAL_PASSWORD .env` from the repository root and save it in the phone's password manager;
 change it later in the panel (`/admin`, section "Approval password").
 
-## Remaining, needs the agents Bitwarden account
+## Operators
 
 ```sh
-cd /home/fxyz/apps/bw2fabroker/deploy/gpd
-
-# 1. server (skip for Bitwarden cloud US; use https://vault.bitwarden.eu or your own URL)
-docker exec bw2fabroker bw config server https://vault.bitwarden.com
-
-# 2. log in as the agents account (create that account and its one collection first)
-#    the login lives in the container's /data/bw; a session from another machine cannot be used
-docker exec -e BW_CLIENTID='user.xxxx' -e BW_CLIENTSECRET='yyyy' bw2fabroker broker login --apikey
-#    or: BW_CLIENTID=... BW_CLIENTSECRET=... deploy/gpd/login.sh
-
-# 3. unlock (master password of the agents account, not the approval password)
-docker exec -it bw2fabroker broker unlock
-
-# 4. check — doctor prints the account it is logged in as; it must be the agents account,
-#    never a personal one, because the account is what limits which items exist at all
+docker exec bw2fabroker broker status
 docker exec bw2fabroker broker doctor
+docker exec bw2fabroker broker restart   # Compose starts it again; start unlocks from .env
+docker exec bw2fabroker broker unlock    # only if BW_MASTER_PASSWORD is not in .env
+docker exec bw2fabroker broker login     # only to replace the API key already in .env
 ```
 
-Until step 3, every request returns `503 rejected/locked`.
+`deploy/gpd/login.sh` runs login, unlock, and doctor. It is optional.
+
+`GET http://100.122.160.125:8786/health` needs no token. It describes setup, the CLI, and the agent API for an LLM. Unmarked items are returned at once. Only items tagged for 2FA wait for the phone. `totp` always waits.
 
 ## Phone
 

@@ -44,8 +44,8 @@ The three app screens below are the real pages, served by the broker. The story,
 ## How a request moves
 
 1. The agent calls `POST /v1/requests` with an item, a field, and a reason. The body has no other keys.
-2. The broker resolves the item in the agents collection, checks the field exists, and applies the auto rules, the rate limit, and the suspension list.
-3. Unless the field is on an auto rule, the broker sends a push to your ntfy topic. The push carries the item name, the field, the agent name, and the reason. It does not carry the value. With no ntfy configured, the same link goes to the broker log and to the admin panel instead.
+2. The broker resolves the item in the agents collection and checks the field exists. An item that is not on the authenticator list is returned at once, with `code: "auto"`. An item on that list, and any `totp` field, waits for you. The rate limit and the suspension list still apply.
+3. For a marked item, the broker sends a push to your ntfy topic. The push carries the item name, the field, the agent name, and the reason. It does not carry the value. With no ntfy configured, the same link goes to the broker log and to the admin panel instead.
 
    ![The push on your phone](docs/gallery/ntfy.svg)
 
@@ -80,7 +80,7 @@ export BROKER_URL=http://127.0.0.1:8786
 ./bin/broker-get staging-db password --reason "try the demo approval page"
 ```
 
-`weather` / `custom:api_key` is an auto item. `login` / `totp` always asks. The demo listens on loopback only and never reads a real vault.
+`staging-db` is marked, so that command waits for the approval page and the authenticator code printed at startup. `weather` / `custom:api_key` and other unmarked items return at once. `login` / `totp` always asks. The demo listens on loopback only and never reads a real vault.
 
 ## Run it
 
@@ -89,21 +89,24 @@ export BROKER_URL=http://127.0.0.1:8786
 ```sh
 make install                    # binaries to /usr/local/bin, systemd unit, user "broker", group "broker-clients"
 npm install -g @bitwarden/cli   # bw must be on PATH for the broker user
-
-sudo -u broker -H env BROKER_CONFIG=/etc/bw2fabroker/config.toml HOME=/var/lib/bw2fabroker sh -c '
-  broker init --ntfy-domain ntfy.example.com            # prints the admin token once
-  BITWARDENCLI_APPDATA_DIR=/var/lib/bw2fabroker/bw bw config server https://vault.example.com
-  broker login --apikey                                 # agents account API key
-'
-# Open http://127.0.0.1:8788/admin with that token.
-sudo systemctl enable --now bw2fabroker
-sudo -u broker env BROKER_CONFIG=/etc/bw2fabroker/config.toml broker unlock
-sudo -u broker env BROKER_CONFIG=/etc/bw2fabroker/config.toml broker doctor
 ```
 
-Agents call `http://<tailnet-ip>:<agent-port>` with their own bearer token. There is no agent socket in this setup.
+On this host the broker runs from Docker Compose. The only credential file is `.env` at the repository root (mode `0600`). `deploy/gpd/compose.yml` and `deploy/docker/compose.yml` both load that file. Do not create `deploy/gpd/.env` or `deploy/docker/.env`. The image does not contain a `.env`.
 
-Docker, with a Tailscale sidecar: [deploy/docker/README.md](deploy/docker/README.md).
+```sh
+docker compose -f deploy/gpd/compose.yml up -d
+docker exec bw2fabroker broker doctor
+```
+
+`broker start` uses the variables Compose injected. When `BW_CLIENTID`, `BW_CLIENTSECRET`, and `BW_MASTER_PASSWORD` are set, it logs in and unlocks. No separate unlock step.
+
+`broker login`, `broker unlock`, `broker lock`, `broker restart`, `broker status`, and `broker doctor` are the operator commands. Restart exits the process; Compose starts it again.
+
+Agents call `http://<tailnet-ip>:<agent-port>` with their own bearer token. `GET /health` on that URL needs no token and describes setup and the API.
+
+A host install without Docker uses the same variable names in `/etc/bw2fabroker/.env` and `sudo systemctl enable --now bw2fabroker`. Do not keep that file and the repository `.env` both filled in.
+
+Docker with its own Tailscale sidecar: [deploy/docker/README.md](deploy/docker/README.md).
 
 ### What you need
 
@@ -135,8 +138,7 @@ the reader cannot publish. Use `NTFY_SSH=user@host` or `NTFY_LOCAL=1` when ntfy 
 broker host.
 
 ### The credential file
-
-`broker init` writes a `.env` next to the config. The broker reads it at startup, and the agent-side tools (`broker-get`, `broker-mcp`) read it from the working directory. A variable that is already in the environment wins over the file.
+The only credential file is `.env` at the repository root. Compose injects it into the container, so the process does not look for a second file. `broker init` is optional. The agent-side tools (`broker-get`, `broker-mcp`) read `BROKER_URL` and `BROKER_TOKEN` from the environment, or from a `.env` in the directory where you run them.
 
 ```sh
 BROKER_APPROVAL_PASSWORD=…        # the password you type on the phone
@@ -146,10 +148,12 @@ BROKER_NTFY_URL=https://ntfy.example.com
 BROKER_NTFY_TOPIC=bw-approvals
 BROKER_NTFY_TOKEN=…
 BW_SERVER=https://vault.bitwarden.com
-BW_MASTER_PASSWORD=…
+BW_CLIENTID=user.…                # agents account API key; start logs in with it
+BW_CLIENTSECRET=…
+BW_MASTER_PASSWORD=…              # start unlocks with it
 ```
 
-Keep the file mode `0600`. It holds credentials, not configuration.
+Keep the file mode `0600`. It holds credentials, not configuration. Operator commands are in [skills/bw-broker-ops/SKILL.md](skills/bw-broker-ops/SKILL.md).
 
 ## Use from an agent
 
@@ -248,7 +252,7 @@ The picture is the boundary. This is what each part can and cannot do.
 
 | Who | Can | Cannot |
 |---|---|---|
-| Agent, with its bearer token | Ask for one field. List names and field names. | Read a value without approval, except a field you put on an auto rule. Open the admin panel. Use the admin token. |
+| Agent, with its bearer token | Ask for one field. List names and field names. | Read a marked item, or `totp`, without approval. Open the admin panel. Use the admin token. |
 | Broker process | Unlock `bw`, hold `BW_SESSION` in memory, read the one approved field. | Show the value on the approval page, in the audit log, or in the ntfy push. |
 | Phone on the tailnet | Open the approval page and approve or deny. | Approve without the approval password. Approve a different request than the one in the link. |
 | ntfy server | See the item name, the field, the agent, and the reason. | See the value or the approval password. |
@@ -263,12 +267,12 @@ Consequences, stated plainly:
 - The approval password stops someone who can open the page. It does not stop someone who already owns the broker host.
 - Three wrong passwords deny that request. Ten wrong passwords in an hour lock every approval until `broker unlock-approvals`.
 - Three denials in ten minutes suspend that agent until the admin panel resumes it.
-- Auto rules skip the phone. `totp` cannot be automatic. An auto rule is a standing yes.
+- Only items on the authenticator list wait for the phone. Every other item is returned at once. `totp` still waits, even on an unmarked item.
 - LAN mode keeps the approval password, and it also means every device on that network can open the page. The broker warns at start. Tailnet mode closes the page if Tailscale goes down, and pending requests expire.
 - The audit log (`audit.jsonl` next to the config, seven days, plus one JSON line on stderr) records the decision. It does not record the value or either password.
 - A secret value is data. If a value contains text that looks like an instruction, the agent is told to ignore it. The HTTP client refuses a response that is not the four contract keys.
 
-What this does not protect against: you approving a request you did not read; an auto rule that is wider than you meant; a malicious agent that you then approve; malware on the broker host.
+What this does not protect against: an item you forgot to mark; you approving a request you did not read; a malicious agent that you then approve; malware on the broker host.
 
 ## Where this is the wrong tool
 

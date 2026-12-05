@@ -89,7 +89,10 @@ func newEnv(t *testing.T) *env {
 	tok, hash, _ := auth.NewAgentToken()
 	cfg := &config.Config{HMACKey: key, ApprovalPassword: pwHash,
 		Agents: map[string]config.Agent{"claude": {TokenSHA256: hash}},
-		Auto:   []config.AutoRule{{ItemID: idAuto}},
+		TwoFA: config.TwoFA{
+			Secret: "JBSWY3DPEHPK3PXP",
+			Items:  []string{idDB, idDup1, idDup2, idBig},
+		},
 	}
 	cfg.Defaults()
 	v := &vaulttest.Fake{Master: "master", Items: []vaulttest.Item{
@@ -149,6 +152,20 @@ func (e *env) create(item, field string) contract.Response {
 	return r
 }
 
+func (e *env) approveForm() url.Values {
+	e.t.Helper()
+	v := url.Values{"password": {approve}}
+	if e.cfg.TwoFA.Secret == "" {
+		return v
+	}
+	code, err := auth.TOTPCode(e.cfg.TwoFA.Secret, e.srv.Now())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	v.Set("code", code)
+	return v
+}
+
 func (e *env) wait(id string) contract.Response {
 	e.t.Helper()
 	r, _ := e.agent("GET", "/v1/requests/"+id+"/wait", "", e.token)
@@ -200,13 +217,13 @@ func TestApproveFlow(t *testing.T) {
 	if !strings.Contains(page, "Wrong password") {
 		t.Fatalf("no wrong-password message: %s", page)
 	}
-	_, page = e.approver("POST", link+"/approve", url.Values{"password": {approve}}, phone)
+	_, page = e.approver("POST", link+"/approve", e.approveForm(), phone)
 	if !strings.Contains(page, "Approved") {
 		t.Fatalf("not approved: %s", page)
 	}
 	// A second approval does nothing and does not read the vault again.
 	reads := e.vault.Reads
-	_, _ = e.approver("POST", link+"/approve", url.Values{"password": {approve}}, phone)
+	_, _ = e.approver("POST", link+"/approve", e.approveForm(), phone)
 	if e.vault.Reads != reads {
 		t.Fatal("second approve read the vault")
 	}
@@ -339,7 +356,7 @@ func TestValueTooLarge(t *testing.T) {
 	e := newEnv(t)
 	for _, f := range []string{"password", "username"} {
 		r := e.create("big", f)
-		e.approver("POST", e.ntfy.lastLink(t)+"/approve", url.Values{"password": {approve}}, phone)
+		e.approver("POST", e.ntfy.lastLink(t)+"/approve", e.approveForm(), phone)
 		if w := e.wait(*r.RequestID); code(w) != contract.CodeValueTooLarge || w.Value != nil {
 			t.Fatalf("%s: want value_too_large, got %+v", f, w)
 		}
@@ -352,9 +369,14 @@ func TestAuto(t *testing.T) {
 	if r.Status != contract.StatusApproved || code(r) != contract.CodeAuto || *r.Value != "auto-secret" {
 		t.Fatalf("want auto approval, got %+v", r)
 	}
-	// totp is never auto, even with an any-field rule.
+	// totp is never auto, even on an unmarked item.
 	if r := e.create("auto-item", "totp"); r.Status != contract.StatusPending {
 		t.Fatalf("totp must ask, got %+v", r)
+	}
+	// A saved auto rule does not bypass an authenticator mark.
+	e.cfg.Auto = []config.AutoRule{{ItemID: idDB, Field: "password"}}
+	if r := e.create("staging-db", "password"); r.Status != contract.StatusPending {
+		t.Fatalf("marked item must ask, got %+v", r)
 	}
 }
 
@@ -413,7 +435,7 @@ func TestNoNotifierLogsAndListsTheLink(t *testing.T) {
 		t.Fatalf("panel does not list the request: %d %s", w.Code, w.Body.String())
 	}
 	link := panelLink(t, w.Body.String())
-	if st, _ := e.approver("POST", link+"/approve", url.Values{"password": {approve}}, phone); st != http.StatusOK {
+	if st, _ := e.approver("POST", link+"/approve", e.approveForm(), phone); st != http.StatusOK {
 		t.Fatalf("approve through the panel link: %d", st)
 	}
 	got := e.wait(*r.RequestID)

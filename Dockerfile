@@ -18,6 +18,7 @@ RUN apt-get update \
  && mkdir -p /data /agent \
  && chown broker:broker /data /agent
 COPY --from=build /out/broker /out/broker-get /out/broker-mcp /usr/local/bin/
+# No .env in the image and no WORKDIR for one. Compose injects the repo-root .env.
 ENV BROKER_CONFIG=/data/config/config.toml \
     BROKER_ADMIN_SOCKET=/data/run/admin.sock \
     BITWARDENCLI_APPDATA_DIR=/data/bw \

@@ -60,9 +60,13 @@ func TestValidateAndAuto(t *testing.T) {
 	if c.Validate() != nil || !c.AgentListenIsTailnet() {
 		t.Fatal("tailnet agent listen")
 	}
-	c.Auto = []AutoRule{{ItemID: "a"}, {ItemID: "b", Field: "password"}}
-	if !c.IsAuto("a", "username") || c.IsAuto("a", "totp") || !c.IsAuto("b", "password") || c.IsAuto("b", "username") {
-		t.Fatal("IsAuto")
+	if !c.IsAuto("plain", "Plain", "password") || !c.IsAuto("plain", "Plain", "username") || c.IsAuto("plain", "Plain", "totp") {
+		t.Fatal("unmarked item")
+	}
+	c.TwoFA.Items = []string{"marked"}
+	c.Auto = []AutoRule{{ItemID: "marked"}, {ItemID: "plain", Field: "password"}}
+	if c.IsAuto("marked", "Other", "password") || c.IsAuto("id-1", "marked", "username") || c.IsAuto("marked", "marked", "totp") {
+		t.Fatal("marked item must ask")
 	}
 	c.Auto = []AutoRule{{ItemID: "a", Field: "totp"}}
 	if c.Validate() == nil {

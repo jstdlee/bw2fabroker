@@ -83,7 +83,8 @@ type Admin struct {
 	TokenSHA256 string `toml:"token_sha256"` // sha256 of the admin API key; the key itself is not stored
 }
 
-// TwoFA is the authenticator secret and the item ids that require a code.
+// TwoFA is the authenticator secret and the item ids that require phone approval.
+// An item that is not listed is returned without asking, except the totp field.
 type TwoFA struct {
 	Secret string   `toml:"secret"`
 	Items  []string `toml:"items"`
@@ -95,10 +96,12 @@ type Agent struct {
 	Created     time.Time `toml:"created"`
 }
 
-// AutoRule marks an item (optionally one field) as approved without asking. Never totp.
+// AutoRule is a legacy allow entry. Old config files still load it.
+// IsAuto does not consult it: an unmarked item is already automatic, and a
+// mark on the authenticator list always asks.
 type AutoRule struct {
 	ItemID string `toml:"item_id"`
-	Field  string `toml:"field"` // empty = any field except totp
+	Field  string `toml:"field"`
 }
 
 // Defaults fills empty settings.
@@ -221,10 +224,11 @@ func checkListen(l string) error {
 	return nil
 }
 
-// Requires2FA reports whether an approval for this item id must include an authenticator code.
-func (c *Config) Requires2FA(itemID string) bool {
+// Requires2FA reports whether this item waits for phone approval and an authenticator code.
+// An entry matches the item id or the exact item name.
+func (c *Config) Requires2FA(itemID, itemName string) bool {
 	for _, id := range c.TwoFA.Items {
-		if id == itemID {
+		if id == itemID || (itemName != "" && id == itemName) {
 			return true
 		}
 	}
@@ -243,17 +247,14 @@ func IsTailnetIP(ip netip.Addr) bool {
 		netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(ip)
 }
 
-// IsAuto reports whether an item field is on the auto list. totp never is.
-func (c *Config) IsAuto(itemID, field string) bool {
-	if field == "totp" {
+// IsAuto reports whether a field is returned without phone approval.
+// An item is automatic unless its id or exact name is on the authenticator list.
+// The totp field always asks. A saved auto rule does not change either rule.
+func (c *Config) IsAuto(itemID, itemName, field string) bool {
+	if field == "totp" || c.Requires2FA(itemID, itemName) {
 		return false
 	}
-	for _, r := range c.Auto {
-		if r.ItemID == itemID && (r.Field == "" || r.Field == field) {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 // AgentNames returns agent names in order.

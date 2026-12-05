@@ -78,7 +78,7 @@ func listenAdmin(path string) (net.Listener, error) {
 	return l, nil
 }
 
-func serveAdmin(ctx context.Context, l net.Listener, s *api.Server, cfg func() *config.Config) {
+func serveAdmin(ctx context.Context, l net.Listener, s *api.Server, cfg func() *config.Config, stop context.CancelFunc) {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -96,12 +96,25 @@ func serveAdmin(ctx context.Context, l net.Listener, s *api.Server, cfg func() *
 			}
 			resp := handleAdmin(ctx, s, cfg, req)
 			_ = json.NewEncoder(c).Encode(resp)
+			if req.Cmd == "restart" && resp.OK && stop != nil {
+				stop()
+			}
 		}(conn)
 	}
 }
 
 func handleAdmin(ctx context.Context, s *api.Server, cfg func() *config.Config, req adminRequest) adminResponse {
 	switch req.Cmd {
+	case "restart":
+		return adminResponse{OK: true, Message: "Restarting. The service manager starts the broker again from the working directory .env."}
+	case "lock":
+		s.LockVault()
+		return adminResponse{OK: true, Message: "Vault locked."}
+	case "sync":
+		if err := s.SyncVault(ctx); err != nil {
+			return adminResponse{Message: err.Error()}
+		}
+		return adminResponse{OK: true, Message: "Vault synced."}
 	case "unlock":
 		if err := s.UnlockVault(ctx, req.Password); err != nil {
 			return adminResponse{Message: err.Error()}

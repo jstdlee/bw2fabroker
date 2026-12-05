@@ -7,19 +7,21 @@ import (
 )
 
 // AppDirs returns the directories to search for a .env file, most specific first.
-// BROKER_APP_DIR wins when it is set. Then the directory that holds the config file,
-// then the directory of the running binary, then the working directory.
+// BROKER_APP_DIR wins when it is set. Then the working directory, then the
+// directory that holds the config file, then the directory of the running binary.
+// LoadDotEnvFrom reads every file; an earlier file wins, and a later file only
+// fills names that are still unset.
 func AppDirs() []string {
 	dirs := make([]string, 0, 4)
 	if d := strings.TrimSpace(os.Getenv("BROKER_APP_DIR")); d != "" {
 		dirs = append(dirs, d)
 	}
+	if wd, err := os.Getwd(); err == nil {
+		dirs = append(dirs, wd)
+	}
 	dirs = append(dirs, filepath.Dir(Path()))
 	if exe, err := os.Executable(); err == nil {
 		dirs = append(dirs, filepath.Dir(exe))
-	}
-	if wd, err := os.Getwd(); err == nil {
-		dirs = append(dirs, wd)
 	}
 	return uniqueDirs(dirs)
 }

@@ -42,18 +42,19 @@ import (
 )
 
 const (
-	e2eEmail    = "bw2fa-e2e@example.com"
-	e2ePassword = "e2e-master-password"
-	e2eSecret   = "e2e-secret-value"
-	e2eItem     = "e2e-item"
-	e2eNote     = "e2e-note-value"
-	e2eCustom   = "e2e-custom-value"
-	e2eURI      = "postgres://db.example.test"
-	e2eCard     = "4242424242424242"
-	e2eMail     = "ada@e2e.example"
-	e2eFileBody = "e2e-attachment-body"
-	e2eApprove  = "e2e-approve-password"
-	e2eFileName = "e2e.txt"
+	e2eEmail      = "bw2fa-e2e@example.com"
+	e2ePassword   = "e2e-master-password"
+	e2eSecret     = "e2e-secret-value"
+	e2eItem       = "e2e-item"
+	e2eNote       = "e2e-note-value"
+	e2eCustom     = "e2e-custom-value"
+	e2eURI        = "postgres://db.example.test"
+	e2eCard       = "4242424242424242"
+	e2eMail       = "ada@e2e.example"
+	e2eFileBody   = "e2e-attachment-body"
+	e2eApprove    = "e2e-approve-password"
+	e2eFileName   = "e2e.txt"
+	e2eTOTPSecret = "JBSWY3DPEHPK3PXP"
 )
 
 // localClient trusts the test's own loopback certificate. It is not used for any other host.
@@ -143,7 +144,15 @@ func startE2E(t *testing.T) *e2eEnv {
 		},
 		"fields": []map[string]any{{"name": "api_key", "value": e2eCustom, "type": 0}},
 	})
-	cardID := createItem(t, app, session, map[string]any{
+	gatedID := createItem(t, app, session, map[string]any{
+		"type": 1,
+		"name": "e2e-gated",
+		"login": map[string]any{
+			"username": "app",
+			"password": e2eSecret,
+		},
+	})
+	createItem(t, app, session, map[string]any{
 		"type": 3,
 		"name": "e2e-card",
 		"card": map[string]string{
@@ -151,7 +160,7 @@ func startE2E(t *testing.T) *e2eEnv {
 			"expMonth": "01", "expYear": "2030", "code": "123",
 		},
 	})
-	idID := createItem(t, app, session, map[string]any{
+	createItem(t, app, session, map[string]any{
 		"type": 4,
 		"name": "e2e-id",
 		"identity": map[string]string{
@@ -181,15 +190,8 @@ func startE2E(t *testing.T) *e2eEnv {
 		HMACKey:          key,
 		ApprovalPassword: pwHash,
 		Agents:           map[string]config.Agent{"e2e": {TokenSHA256: hash}},
-		Auto: []config.AutoRule{
-			{ItemID: cardID},
-			{ItemID: idID},
-			{ItemID: loginID, Field: "notes"},
-			{ItemID: loginID, Field: "uri"},
-			{ItemID: loginID, Field: "custom:api_key"},
-			{ItemID: loginID, Field: "attachment:" + e2eFileName},
-		},
-		Vault: config.Vault{BWPath: "bw", AppData: app},
+		TwoFA:            config.TwoFA{Secret: e2eTOTPSecret, Items: []string{gatedID}},
+		Vault:            config.Vault{BWPath: "bw", AppData: app},
 	}
 	cfg.Defaults()
 	vw := vault.NewBW("bw", app)
@@ -221,7 +223,7 @@ func TestDisposableVault(t *testing.T) {
 	env := startE2E(t)
 	srv, tok := env.Srv, env.Tok
 
-	pending := agentCall(t, srv, tok, http.MethodPost, "/v1/requests", `{"item":"`+e2eItem+`","field":"password","reason":"e2e ask path"}`)
+	pending := agentCall(t, srv, tok, http.MethodPost, "/v1/requests", `{"item":"e2e-gated","field":"password","reason":"e2e ask path"}`)
 	if pending.Status != contract.StatusPending || pending.RequestID == nil {
 		t.Fatalf("want pending, got %+v", pending)
 	}
@@ -243,6 +245,7 @@ func TestDisposableVault(t *testing.T) {
 	}
 
 	auto := map[string]string{
+		"password":                  e2eSecret,
 		"notes":                     e2eNote,
 		"uri":                       e2eURI,
 		"custom:api_key":            e2eCustom,
@@ -366,6 +369,11 @@ func agentCall(t *testing.T, srv *api.Server, tok, method, path, body string) co
 func approve(t *testing.T, srv *api.Server, linkPath string) {
 	t.Helper()
 	form := url.Values{"password": {e2eApprove}}
+	if code, err := auth.TOTPCode(e2eTOTPSecret, time.Now()); err != nil {
+		t.Fatal(err)
+	} else {
+		form.Set("code", code)
+	}
 	req := httptest.NewRequest(http.MethodPost, linkPath+"/approve", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.RemoteAddr = "100.70.1.2:51000"

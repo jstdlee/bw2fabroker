@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/term"
@@ -22,26 +23,32 @@ var version = "dev"
 
 const usage = `broker: Bitwarden access broker with phone approval
 
-Setup:
-  broker init [--ntfy-domain ntfy.example.com]   create config and the loopback admin panel
-                                                 (omit --ntfy-domain to run without notifications)
-  broker login [--email you@example.com]         log in the agents account for this profile
-                                                 (API key unless --email; bw prompts for the rest)
+The working directory .env is the setup. "broker start" reads it, creates a missing
+config, logs the agents account in, unlocks the vault, and serves. No separate
+bw unlock step.
 
 Run:
-  broker start                start serving (asks for the bw master password on a terminal)
-  broker demo                 localhost fake vault; approval page in the browser (not your vault)
-  broker unlock               unlock bw in a running broker (e.g. docker exec -it broker broker unlock)
-  broker unlock-approvals     clear the wrong-password lockout
+  broker start                read .env, log in, unlock, and serve
+  broker login [--apikey]     log in with BW_CLIENTID and BW_CLIENTSECRET from .env
+  broker login --email a@b    log in with an email; bw prompts for the rest
+  broker unlock               unlock a running broker (BW_MASTER_PASSWORD from .env, or a prompt)
+  broker lock                 lock the vault in a running broker
+  broker restart              stop the running broker; the service manager starts it again
+  broker sync                 sync the unlocked vault
   broker status               show the running broker's state
-  broker doctor               check Tailscale, ntfy, files, and listeners
+  broker doctor               check Tailscale, ntfy, files, and the vault login
+  broker unlock-approvals     clear the wrong-password lockout
+  broker init                 create a config from a terminal; start does this from .env
+  broker demo                 localhost fake vault; approval page in the browser
   broker version
 
-Agents call the agent HTTP API with a bearer token. Administration (agents, ntfy,
-bind address, approval password, authenticator, auto rules) is the loopback admin
-panel only.
+Agents call the agent HTTP API with a bearer token. GET /health on that API needs
+no token and describes setup, the CLI, and how to ask for a field. Administration
+(agents, ntfy, bind address, approval password, authenticator marks) is the
+loopback admin panel only.
 
 Config: $BROKER_CONFIG or /etc/bw2fabroker/config.toml
+.env: repository root, loaded by Compose. Not a file under deploy/.
 `
 
 func main() {
@@ -59,6 +66,9 @@ func run(args []string) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "init":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
 		return cmdInit(rest)
 	case "passwd", "ntfy", "net", "agent", "auto", "admin-token", "2fa":
 		return errors.New("that command was removed; use the loopback admin panel")
@@ -67,14 +77,44 @@ func run(args []string) error {
 	case "demo":
 		return cmdDemo(rest)
 	case "unlock":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
 		return cmdUnlock()
+	case "lock":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
+		return adminSimple(adminRequest{Cmd: "lock"})
+	case "restart":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
+		return adminSimple(adminRequest{Cmd: "restart"})
+	case "sync":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
+		return adminSimple(adminRequest{Cmd: "sync"})
 	case "login":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
 		return cmdLogin(rest)
 	case "unlock-approvals":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
 		return adminSimple(adminRequest{Cmd: "unlock-approvals"})
 	case "status":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
 		return adminSimple(adminRequest{Cmd: "status"})
 	case "doctor":
+		if err := loadAppEnv(); err != nil {
+			return err
+		}
 		return cmdDoctor()
 	case "version", "--version":
 		fmt.Println("broker", version)
@@ -149,7 +189,7 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	hash, err := newApprovalPassword()
+	hash, err := approvalHashFromEnvOrPrompt()
 	if err != nil {
 		return err
 	}
@@ -158,16 +198,27 @@ func cmdInit(args []string) error {
 		c.Ntfy = config.Ntfy{OwnDomain: *domain}
 	}
 	c.Defaults()
-	token, adminHash, err := auth.NewAgentToken()
-	if err != nil {
-		return err
+	token := strings.TrimSpace(os.Getenv("BROKER_ADMIN_TOKEN"))
+	var adminHash string
+	if token != "" {
+		adminHash = auth.HashToken(token)
+	} else {
+		token, adminHash, err = auth.NewAgentToken()
+		if err != nil {
+			return err
+		}
 	}
 	c.Admin.Server = "127.0.0.1:8788"
 	c.Admin.TokenSHA256 = adminHash
 	if err := config.Save(p, c); err != nil {
 		return err
 	}
-	fmt.Printf("Wrote %s (mode 0600).\nAdmin panel: http://127.0.0.1:8788/admin\nAdmin token (shown once):\n%s\n", p, token)
+	fmt.Printf("Wrote %s (mode 0600).\nAdmin panel: http://127.0.0.1:8788/admin\n", p)
+	if os.Getenv("BROKER_ADMIN_TOKEN") == "" {
+		fmt.Printf("Admin token (shown once):\n%s\n", token)
+	} else {
+		fmt.Println("Using BROKER_ADMIN_TOKEN from the environment.")
+	}
 	if *domain == "" {
 		fmt.Println("No ntfy domain given: the broker runs without notifications, and approval links go to the log and the admin panel. Set ntfy in that panel when you have a server.")
 	} else {
@@ -186,11 +237,12 @@ func cmdInit(args []string) error {
 }
 
 // cmdLogin logs the agents account into the broker's own bw profile. The profile is what carries
-// the login, so this must run as the broker (in Docker: docker exec -it). A session from another
-// machine or profile cannot stand in for it.
+// the login, so this must run as the broker (in Docker: docker exec). A session from another
+// machine or profile cannot stand in for it. An API key in the environment needs no terminal.
 func cmdLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	email := fs.String("email", "", "log in with an email and the master password instead of an API key")
+	_ = fs.Bool("apikey", false, "log in with BW_CLIENTID and BW_CLIENTSECRET (the default)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -206,26 +258,45 @@ func cmdLogin(args []string) error {
 			return err
 		}
 	}
-	id, secret := os.Getenv("BW_CLIENTID"), os.Getenv("BW_CLIENTSECRET")
-	if *email == "" && (id == "" || secret == "") {
-		if id, err = readSecret("client_id (user.<uuid>): "); err != nil {
+	if *email == "" {
+		id, secret := os.Getenv("BW_CLIENTID"), os.Getenv("BW_CLIENTSECRET")
+		if id == "" || secret == "" {
+			if id, err = readSecret("client_id (user.<uuid>): "); err != nil {
+				return err
+			}
+			if secret, err = readSecret("client_secret: "); err != nil {
+				return err
+			}
+		}
+		if err := bw.LoginAPIKey(ctx, id, secret); err != nil {
 			return err
 		}
-		if secret, err = readSecret("client_secret: "); err != nil {
-			return err
-		}
-	}
-	if err := bw.Login(ctx, *email == "", id, secret, *email); err != nil {
+	} else if err := bw.Login(ctx, false, "", "", *email); err != nil {
 		return err
 	}
-	fmt.Println("Logged in. Next: `broker unlock` with this account's master password.")
+	fmt.Println("Logged in.")
+	if pw := os.Getenv("BW_MASTER_PASSWORD"); pw != "" {
+		if err := adminSimple(adminRequest{Cmd: "unlock", Password: pw}); err != nil {
+			if strings.Contains(err.Error(), "cannot reach") {
+				fmt.Println("The broker is not running. `broker start` unlocks from BW_MASTER_PASSWORD.")
+				return nil
+			}
+			return err
+		}
+		return nil
+	}
+	fmt.Println("Set BW_MASTER_PASSWORD in the working directory .env, or run `broker unlock`.")
 	return nil
 }
 
 func cmdUnlock() error {
-	pw, err := readSecret("Bitwarden master password of the agents account: ")
-	if err != nil {
-		return err
+	pw := os.Getenv("BW_MASTER_PASSWORD")
+	if pw == "" {
+		var err error
+		pw, err = readSecret("Bitwarden master password of the agents account: ")
+		if err != nil {
+			return err
+		}
 	}
 	return adminSimple(adminRequest{Cmd: "unlock", Password: pw})
 }

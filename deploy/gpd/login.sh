@@ -1,18 +1,15 @@
 #!/bin/sh
-# Log the agents account in, then unlock the vault, inside the running container.
+# Log the agents account in and unlock the vault inside the running container.
+# Prefer filling the repository-root .env and letting `broker start` do this. This script
+# is the manual command when you want to run login and unlock yourself.
+# BW_CLIENTID, BW_CLIENTSECRET, and BW_MASTER_PASSWORD come from the container
+# environment (compose env_file: ../../.env). A terminal is needed only when those are empty,
+# or when you pass --email.
 #
-# The login lives in the container's own bw profile (/data/bw). Nothing is copied from the host:
-# a session from another machine or profile cannot authenticate this one, and the broker never
-# reads BW_SESSION from its environment — it runs `bw unlock --raw` itself and keeps the session
-# in memory.
-#
-#   deploy/gpd/login.sh                     # API key from BW_CLIENTID/BW_CLIENTSECRET, or prompts
-#   deploy/gpd/login.sh --email you@x.test  # email + master password; bw asks for the rest
-#
-# Log in once; unlock again after every container start. CONTAINER=bw2fabroker by default.
+#   deploy/gpd/login.sh
+#   deploy/gpd/login.sh --email you@x.test
 set -eu
 container=${CONTAINER:-bw2fabroker}
-[ -t 0 ] || { echo "a terminal is needed: bw asks for the master password" >&2; exit 1; }
-docker exec -it "$container" broker login "$@"
-docker exec -it "$container" broker unlock
+docker exec "$container" broker login "$@"
+docker exec "$container" broker unlock
 docker exec "$container" broker doctor

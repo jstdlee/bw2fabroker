@@ -5,7 +5,9 @@ description: Call the bw2fabroker HTTP API for one vault field. Use when broker-
 
 # bw-broker HTTP API
 
-The broker is the only way to read a secret. This skill is the HTTP shape of that ask. Prefer `broker-get` or `broker-mcp` when they are installed. Use these requests only when you must speak HTTP yourself.
+The broker is the only way to read a secret. This skill is the HTTP shape of that ask. Prefer `broker-get` or `broker-mcp` when they are installed. Use these requests only when you must speak HTTP yourself. Operator commands (start, login, unlock, restart) are in [bw-broker-ops](../bw-broker-ops/SKILL.md).
+
+`GET /health` needs no token. It returns setup, the CLI, and this API as JSON. It is not a secret response, so it is not the four-key object. Read it when you have `BROKER_URL` and need to know how to call the broker.
 
 `BROKER_URL` is the agent API, for example `http://100.x.y.z:8786` or `unix:/run/bw2fabroker/agent.sock`. `BROKER_TOKEN` (or `BROKER_TOKEN_FILE`) is that agent's bearer token. Send it only as `Authorization: Bearer`. Do not put it in a query string, a log, or a file you create.
 
@@ -17,6 +19,7 @@ Every secret response is one JSON object with exactly these keys: `request_id`, 
 
 | Method and path | Body | Result |
 |---|---|---|
+| `GET /health` | none, no token | setup, CLI, and API guidance. Not a secret. |
 | `POST /v1/requests` | `{"item":"…","field":"…","reason":"…"}` | `pending`, `approved`, `denied`, or `rejected` |
 | `GET /v1/requests/{request_id}/wait` | none | the same object; `pending` until the user answers or the request expires |
 | `GET /v1/items` | none | `{"items":[{"id","name","folder","fields"}]}` |
@@ -37,7 +40,7 @@ Wait by calling `/wait` again while `status` is `pending`. Stop after about two 
 | `denied` | Stop. Tell the user the item, the field, and the `code`. Do not retry. |
 | `rejected` | Stop. Tell the user the `code`. Ask the user before any second try, and only to fix your own mistake (a wrong field name, for example). |
 
-Codes include `denied_by_user`, `expired`, `too_many_password_errors`, `unknown_request`, `bad_request`, `unknown_item`, `ambiguous_item`, `field_not_allowed`, `value_too_large`, `locked`, `rate_limited`, `suspended`, `unauthorized`, `internal_error`, and `auto` (the user already allowed that field).
+Codes include `denied_by_user`, `expired`, `too_many_password_errors`, `unknown_request`, `bad_request`, `unknown_item`, `ambiguous_item`, `field_not_allowed`, `value_too_large`, `locked`, `rate_limited`, `suspended`, `unauthorized`, `internal_error`, and `auto` (the item is not marked for approval, so the broker returned it without asking).
 
 ## Rules
 

@@ -18,8 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/jstdlee/bw2fabroker/internal/api"
 	"github.com/jstdlee/bw2fabroker/internal/audit"
 	"github.com/jstdlee/bw2fabroker/internal/auth"
@@ -70,26 +68,16 @@ func cmdStart(args []string) error {
 		return errors.New("usage: broker start")
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	// The credential file may hold BROKER_CONFIG itself, so read the binary and
-	// working directory first, then the config directory.
+	// The credential file may hold BROKER_CONFIG itself, so the working directory
+	// is read before the config directory.
 	if p, n, err := config.LoadDotEnvFrom(config.AppDirs()...); err != nil {
 		return fmt.Errorf("credential file: %w", err)
 	} else if p != "" {
 		log.Info("audit", slog.String("event", "dotenv_loaded"), slog.String("path", p), slog.Int("keys", n))
 	}
-	cfgPath := config.Path()
-	cfg, err := config.Load(cfgPath)
+	cfgPath, cfg, err := ensureConfig()
 	if err != nil {
 		return err
-	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	if _, err := config.ApplyEnv(cfg); err != nil {
-		return fmt.Errorf("environment: %w", err)
-	}
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("config after environment: %w", err)
 	}
 	if os.Geteuid() == 0 {
 		log.Warn("running as root; run the broker as its own user (see deploy/)")
@@ -149,13 +137,19 @@ func cmdStart(args []string) error {
 			return fmt.Errorf("bitwarden server: %w", err)
 		}
 	}
+	vctx, vcancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	err = openVault(vctx, bw, os.Getenv)
+	vcancel()
+	if err != nil {
+		return err
+	}
+	log.Info("audit", slog.String("event", "vault_unlocked"))
 	srv := api.New(holder.Get, bw, notifier, linker, log)
 	srv.Version = version
 	srv.Tailscale = ts
 	if alog, err := audit.Open(filepath.Join(filepath.Dir(cfgPath), "audit.jsonl")); err != nil {
 		return fmt.Errorf("audit log: %w", err)
 	} else {
-		srv.Audit = alog
 		srv.Audit = alog
 	}
 	srv.UpdateConfig = func(fn func(*config.Config) error) error {
@@ -181,7 +175,7 @@ func cmdStart(args []string) error {
 		return fmt.Errorf("admin socket: %w", err)
 	}
 	defer adminL.Close()
-	go serveAdmin(ctx, adminL, srv, holder.Get)
+	go serveAdmin(ctx, adminL, srv, holder.Get, stop)
 
 	agentL, err := listenAgent(cfg)
 	if err != nil {
@@ -220,27 +214,6 @@ func cmdStart(args []string) error {
 	}
 	if mode == "lan" {
 		go push(notify.Message{Title: "bw2fabroker is on the LAN", Body: "The approval page is bound to " + addr.String() + ". Any device on this network can open it. Approval still requires the approval password.", Priority: 4, Tags: []string{"warning"}})
-	}
-
-	if pw := os.Getenv("BW_MASTER_PASSWORD"); pw != "" && !bw.Unlocked() {
-		if err := srv.UnlockVault(ctx, pw); err != nil {
-			log.Warn("BW_MASTER_PASSWORD did not unlock the vault", slog.String("error", err.Error()))
-		}
-	}
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		for i := 0; i < 3 && !bw.Unlocked(); i++ {
-			pw, err := readSecret("Bitwarden master password of the agents account: ")
-			if err != nil {
-				break
-			}
-			if err := srv.UnlockVault(ctx, pw); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			}
-		}
-	}
-	if !bw.Unlocked() {
-		log.Warn("vault locked; run `broker unlock` (Docker: docker exec -it broker broker unlock)")
-		go push(notify.Message{Title: "bw2fabroker is locked", Body: "Run `broker unlock` on the broker host to unlock the vault.", Priority: 4, Tags: []string{"lock"}})
 	}
 
 	<-ctx.Done()

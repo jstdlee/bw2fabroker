@@ -25,11 +25,12 @@ import (
 
 // Demo-only secrets. They are not from a vault and are printed at startup.
 const (
-	demoPassword = "demo-password"
-	idStaging    = "a1000000-0000-4000-8000-000000000001"
-	idOpenAI     = "a1000000-0000-4000-8000-000000000002"
-	idLogin      = "a1000000-0000-4000-8000-000000000003"
-	idWeather    = "a1000000-0000-4000-8000-000000000004"
+	demoPassword   = "demo-password"
+	demoTOTPSecret = "JBSWY3DPEHPK3PXP" // printed at startup; not a real vault secret
+	idStaging      = "a1000000-0000-4000-8000-000000000001"
+	idOpenAI       = "a1000000-0000-4000-8000-000000000002"
+	idLogin        = "a1000000-0000-4000-8000-000000000003"
+	idWeather      = "a1000000-0000-4000-8000-000000000004"
 )
 
 func cmdDemo(args []string) error {
@@ -76,7 +77,7 @@ func cmdDemo(args []string) error {
 	cfg := &config.Config{
 		HMACKey: key, ApprovalPassword: pwHash,
 		Agents: map[string]config.Agent{"demo": {TokenSHA256: hash, Created: time.Now()}},
-		Auto:   []config.AutoRule{{ItemID: idWeather, Field: "custom:api_key"}},
+		TwoFA:  config.TwoFA{Secret: demoTOTPSecret, Items: []string{idStaging}},
 	}
 	cfg.Defaults()
 	cfg.Agent.Listen = *agentListen
@@ -152,6 +153,10 @@ func cmdDemo(args []string) error {
 		}
 	}()
 
+	code, err := auth.TOTPCode(demoTOTPSecret, time.Now())
+	if err != nil {
+		return err
+	}
 	fmt.Printf(`bw2fabroker DEMO
 This is a fake vault on this machine. It is not Bitwarden, not Tailscale, and not ntfy.
 
@@ -164,17 +169,20 @@ Overview and guides: http://%s/
 Admin panel:        http://%s/admin
 Approval page:      %s/
 
-Items (ask unless noted):
-  staging-db   username, password
-  openai       password
-  login        username, totp
-  weather      custom:api_key  (auto, no prompt)   totp still asks
+Items:
+  staging-db   username, password   (marked: approval page and authenticator code)
+  openai       password             (automatic)
+  login        username (automatic), totp (always asks)
+  weather      custom:api_key (automatic), totp (always asks)
+
+Authenticator secret for staging-db: %s
+Current code: %s  (changes every 30 seconds)
 
 Try:
   BROKER_TOKEN=%s BROKER_URL=http://%s ./bin/broker-get staging-db password --reason "try the demo approval page"
 
 Open the approval page, or the link printed here when a request arrives. Ctrl-C stops the demo.
-`, demoPassword, token, adminToken, agentL.Addr().String(), adminL.Addr().String(), adminL.Addr().String(), base, token, agentL.Addr().String())
+`, demoPassword, token, adminToken, agentL.Addr().String(), adminL.Addr().String(), adminL.Addr().String(), base, demoTOTPSecret, code, token, agentL.Addr().String())
 
 	log.Info("audit", slog.String("event", "demo_started"), slog.String("agent_listen", agentL.Addr().String()), slog.String("version", version))
 	go srv.RequestCleaner(ctx)
