@@ -1,21 +1,26 @@
-// Package notify sends approval notifications as email through one SMTP relay.
-// The relay must be named by host (never an IP literal, never a URL), the whole
-// exchange is capped at 30 seconds, and the message never carries a secret value.
+// Package notify sends approval notifications as email through one SMTP relay
+// or one HTTPS sending API. The relay must be named by host (never an IP
+// literal, never a URL), the whole exchange is capped at 30 seconds, and the
+// message never carries a secret value.
 package notify
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net"
+	"net/http"
 	"net/mail"
 	"net/netip"
 	"net/textproto"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +34,18 @@ const (
 	tlsStart    = "starttls"
 	tlsNone     = "none"
 )
+
+// Send modes. "" and "smtp" post through an SMTP relay. "resend" posts to the
+// Resend HTTPS API with the API key as the password; it exists because the
+// Resend SMTP ingestion can accept a message and then silently drop it.
+const (
+	modeSMTP   = "smtp"
+	modeResend = "resend"
+)
+
+// defaultResendAPIURL is the endpoint resend mode posts to. It is a variable
+// only so tests can point it at a local server.
+var defaultResendAPIURL = "https://api.resend.com/emails"
 
 // Message is one email. Title is the subject, Body the plain-text body, and Click
 // an optional approval link appended to the body. A message never carries a
@@ -44,17 +61,22 @@ type Notifier interface {
 	Send(ctx context.Context, m Message) error
 }
 
-// Email sends approval mail through one SMTP relay.
+// Email sends approval mail through one SMTP relay or one HTTPS API.
+//   - Mode is "" or "smtp" for the relay, "resend" for the Resend API.
 //   - Host is a DNS name: no scheme, no port, no path, no credentials, and no IP
 //     literal. An approval link points at the broker, so a relay is always a name.
 //   - Port is required, 1-65535.
 //   - Username empty means no authentication; otherwise AUTH PLAIN is sent.
 //   - From and every comma-separated entry of To parse as a mail address.
 //   - TLSMode is "", "tls", "starttls", or "none" (see the constants above).
+//   - Resend mode ignores Host, Port, Username, and TLSMode; Password is the
+//     API key, APIURL defaults to the public endpoint, and APIURL is also how
+//     tests point Send at a local server.
 //
 // dialer and rootCAs stand in for the in-process SMTP server in tests; production
 // code leaves both nil and gets a plain dialer and standard verification.
 type Email struct {
+	Mode     string
 	Host     string
 	Port     int
 	Username string
@@ -62,6 +84,7 @@ type Email struct {
 	From     string
 	To       string
 	TLSMode  string
+	APIURL   string
 
 	dialer  func(ctx context.Context, addr string) (net.Conn, error)
 	rootCAs *x509.CertPool
@@ -94,6 +117,30 @@ func NewEmail(host string, port int, username, password, from, to, tlsMode strin
 	return &Email{Host: host, Port: port, Username: username, Password: password, From: strings.TrimSpace(from), To: to, TLSMode: tlsMode}, nil
 }
 
+// NewResendEmail builds the API client. apiURL empty means the public Resend
+// endpoint; a test or a compatible relay names its own URL.
+func NewResendEmail(apiKey, from, to, apiURL string) (*Email, error) {
+	if strings.TrimSpace(apiKey) == "" {
+		return nil, errors.New("resend mode needs the API key in the password setting")
+	}
+	if _, err := mail.ParseAddress(strings.TrimSpace(from)); err != nil {
+		return nil, fmt.Errorf("email from: %w", err)
+	}
+	for _, a := range strings.Split(to, ",") {
+		if _, err := mail.ParseAddress(strings.TrimSpace(a)); err != nil {
+			return nil, fmt.Errorf("email to %q: %w", strings.TrimSpace(a), err)
+		}
+	}
+	if apiURL == "" {
+		apiURL = defaultResendAPIURL
+	}
+	u, err := url.Parse(apiURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Host == "" || u.Opaque != "" || u.RawQuery != "" || u.RawFragment != "" {
+		return nil, fmt.Errorf("email api_url %q must be an http(s) endpoint without credentials, query, or fragment", apiURL)
+	}
+	return &Email{Mode: modeResend, Password: apiKey, From: strings.TrimSpace(from), To: to, APIURL: strings.TrimSuffix(apiURL, "/")}, nil
+}
+
 // validEmailHost reports whether host is a DNS name with no scheme, port, path,
 // or credentials. An IP literal is refused: a relay is addressed by name, and a
 // name keeps TLS verification possible.
@@ -122,12 +169,14 @@ func validEmailHost(host string) bool {
 
 // FromEmailConfig is NewEmail for a deployment where notifications are optional.
 // Every required setting empty returns a nil client: the broker runs, and approval
-// links go to the log and the admin panel. Host, port, from, and to are required
-// together; username and password are an optional pair for relays that ask for
-// auth — one without the other is an error, and a partly filled required set is
-// an error naming what is missing rather than a silent downgrade. The caller must
-// not put this nil *Email into a Notifier interface.
-func FromEmailConfig(host string, port int, username, password, from, to, tlsMode string) (*Email, error) {
+// links go to the log and the admin panel. Mode "" and "smtp" take host, port,
+// from, and to together, with an optional username/password pair for relays that
+// ask for auth — one without the other is an error, and a partly filled required
+// set is an error naming what is missing rather than a silent downgrade. Mode
+// "resend" takes the API key (password), from, and to; host, port, username, and
+// tls_mode are unused there. The caller must not put this nil *Email into a
+// Notifier interface.
+func FromEmailConfig(mode, host string, port int, username, password, from, to, tlsMode string) (*Email, error) {
 	have := map[string]bool{}
 	if strings.TrimSpace(host) != "" {
 		have["host"] = true
@@ -148,6 +197,22 @@ func FromEmailConfig(host string, port int, username, password, from, to, tlsMod
 	}
 	if strings.TrimSpace(to) != "" {
 		have["to"] = true
+	}
+	if mode == modeResend {
+		switch {
+		case len(have) == 0:
+			return nil, nil
+		case have["password"] && have["from"] && have["to"]:
+			return NewResendEmail(password, from, to, "")
+		default:
+			var missing []string
+			for _, name := range []string{"password", "from", "to"} {
+				if !have[name] {
+					missing = append(missing, name)
+				}
+			}
+			return nil, fmt.Errorf("resend mode needs password, from, and to together; missing %s; leave all email settings empty to run without notifications", strings.Join(missing, ", "))
+		}
 	}
 	switch {
 	case len(have) == 0:
@@ -293,12 +358,16 @@ func auth(c *textproto.Conn, addr, username, password string) error {
 	return nil
 }
 
-// Send delivers one message: MAIL FROM, one RCPT TO per recipient, DATA with the
-// headers and the body, then QUIT. Any step the relay answers with a 4xx or 5xx
-// is an error carrying the relay's reply text.
+// Send delivers one message. Resend mode posts one JSON body to the API.
+// SMTP mode runs MAIL FROM, one RCPT TO per recipient, DATA with the headers
+// and the body, then QUIT; any step the relay answers with a 4xx or 5xx is an
+// error carrying the relay's reply text.
 func (e *Email) Send(ctx context.Context, m Message) error {
 	ctx, cancel := e.budget(ctx)
 	defer cancel()
+	if e.Mode == modeResend {
+		return e.sendResend(ctx, m)
+	}
 	c, raw, err := e.connect(ctx)
 	if err != nil {
 		return err
@@ -399,11 +468,78 @@ func crlf(s string) string {
 	return strings.ReplaceAll(s, "\n", "\r\n")
 }
 
+// resendBody is the JSON the Resend API takes: one from, an array of to, a
+// subject, and a plain-text body. The text is built exactly like the SMTP
+// payload so both transports carry the same content.
+type resendBody struct {
+	From    string   `json:"from"`
+	To      []string `json:"to"`
+	Subject string   `json:"subject"`
+	Text    string   `json:"text"`
+}
+
+// sendResend posts one message to the sending API. A non-200 answer is an
+// error carrying the status and a snippet of the body.
+func (e *Email) sendResend(ctx context.Context, m Message) error {
+	addrs := make([]string, 0, 4)
+	for _, a := range strings.Split(e.To, ",") {
+		rcpt, err := mail.ParseAddress(strings.TrimSpace(a))
+		if err != nil {
+			return fmt.Errorf("email to %q: %w", strings.TrimSpace(a), err)
+		}
+		addrs = append(addrs, rcpt.Address)
+	}
+	body := m.Body
+	if m.Click != "" {
+		body += "\n\nOpen the approval page:\n" + m.Click
+	}
+	payload, err := json.Marshal(resendBody{
+		From:    strings.TrimSpace(e.From),
+		To:      addrs,
+		Subject: m.Title,
+		Text:    body,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.APIURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+e.Password)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.httpDo(req)
+	if err != nil {
+		return fmt.Errorf("email api %s: %w", e.APIURL, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK {
+		snippet := strings.TrimSpace(string(data))
+		if len(snippet) > 200 {
+			snippet = snippet[:200]
+		}
+		return fmt.Errorf("email api %s: status %d: %s", e.APIURL, resp.StatusCode, snippet)
+	}
+	return nil
+}
+
+// httpDo posts the request. A test client replaces it; production uses the
+// package default with standard verification.
+func (e *Email) httpDo(req *http.Request) (*http.Response, error) {
+	return http.DefaultClient.Do(req)
+}
+
 // Probe dials the relay, says hello, upgrades TLS when the mode asks for it,
 // authenticates when a username is set, and quits. It never sends a message.
+// In resend mode a send-only key has no readable endpoint, so the probe checks
+// the transport only: dial the API host and, for https, finish a TLS handshake.
 func (e *Email) Probe(ctx context.Context) error {
 	ctx, cancel := e.budget(ctx)
 	defer cancel()
+	if e.Mode == modeResend {
+		return e.probeResend(ctx)
+	}
 	c, raw, err := e.connect(ctx)
 	if err != nil {
 		return err
@@ -425,4 +561,43 @@ func (e *Email) Probe(ctx context.Context) error {
 	}
 	_, _ = cmd(up, 221, "QUIT")
 	return nil
+}
+
+// probeResend dials the API host and, for https, finishes a TLS handshake. It
+// never sends a request: reachability plus TLS is all a send-only key can
+// prove before the first real send.
+func (e *Email) probeResend(ctx context.Context) error {
+	u, err := url.Parse(e.APIURL)
+	if err != nil {
+		return err
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	addr := net.JoinHostPort(u.Hostname(), port)
+	dial := e.dialer
+	if dial == nil {
+		dial = func(ctx context.Context, addr string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", addr)
+		}
+	}
+	raw, err := dial(ctx, addr)
+	if err != nil {
+		return fmt.Errorf("email api %s: %w", addr, err)
+	}
+	defer raw.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = raw.SetDeadline(dl)
+	}
+	if u.Scheme != "https" {
+		return nil
+	}
+	conf := &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12, RootCAs: e.rootCAs}
+	tconn := tls.Client(raw, conf)
+	return tconn.HandshakeContext(ctx)
 }

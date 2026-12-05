@@ -106,9 +106,9 @@ func TestAdminTokenIsNotAgentToken(t *testing.T) {
 // a bad port is an error, a bad TLS mode is refused at bind time, and the password
 // falls back to its _FILE form.
 func TestApplyEnvEmail(t *testing.T) {
-	for _, k := range []string{"BROKER_EMAIL_HOST", "BROKER_EMAIL_PORT", "BROKER_EMAIL_USERNAME",
+	for _, k := range []string{"BROKER_EMAIL_MODE", "BROKER_EMAIL_HOST", "BROKER_EMAIL_PORT", "BROKER_EMAIL_USERNAME",
 		"BROKER_EMAIL_PASSWORD", "BROKER_EMAIL_PASSWORD_FILE", "BROKER_EMAIL_FROM",
-		"BROKER_EMAIL_TO", "BROKER_EMAIL_TLS_MODE"} {
+		"BROKER_EMAIL_TO", "BROKER_EMAIL_TLS_MODE", "BROKER_EMAIL_API_URL"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}

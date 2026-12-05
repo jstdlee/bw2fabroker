@@ -47,7 +47,7 @@ func cmdDoctor() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	n, err := notify.FromEmailConfig(cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
+	n, err := notify.FromEmailConfig(cfg.Email.Mode, cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
 	if err != nil {
 		bad("email: " + err.Error())
 	} else if n == nil {

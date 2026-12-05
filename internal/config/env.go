@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -84,6 +85,27 @@ func ApplyEnv(c *Config) (bool, error) {
 		}
 		if c.Email.TLSMode != m {
 			c.Email.TLSMode = m
+			set()
+		}
+	}
+	if m := os.Getenv("BROKER_EMAIL_MODE"); m != "" {
+		switch m {
+		case "smtp", "resend":
+		default:
+			return false, errors.New("BROKER_EMAIL_MODE must be smtp or resend")
+		}
+		if c.Email.Mode != m {
+			c.Email.Mode = m
+			set()
+		}
+	}
+	if h := os.Getenv("BROKER_EMAIL_API_URL"); h != "" {
+		u, err := url.Parse(h)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Host == "" || u.Opaque != "" || u.RawQuery != "" || u.RawFragment != "" {
+			return false, errors.New("BROKER_EMAIL_API_URL must be an http(s) endpoint without credentials, query, or fragment")
+		}
+		if c.Email.APIURL != h {
+			c.Email.APIURL = h
 			set()
 		}
 	}

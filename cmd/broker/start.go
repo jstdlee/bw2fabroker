@@ -91,7 +91,7 @@ func cmdStart(args []string) error {
 	st0, _ := os.Stat(cfgPath)
 	holder := &configHolder{path: cfgPath, cfg: cfg, mtime: st0.ModTime(), log: log}
 
-	n, err := notify.FromEmailConfig(cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
+	n, err := notify.FromEmailConfig(cfg.Email.Mode, cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
 	if err != nil {
 		return fmt.Errorf("email config: %w", err)
 	}

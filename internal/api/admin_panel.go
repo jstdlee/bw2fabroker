@@ -503,7 +503,7 @@ func (s *Server) adminNotify(w http.ResponseWriter, r *http.Request) {
 		if pw := strings.TrimSpace(r.PostForm.Get("password")); pw != "" {
 			c.Email.Password = pw
 		}
-		if _, err := notify.FromEmailConfig(c.Email.Host, c.Email.Port, c.Email.Username, c.Email.Password, c.Email.From, c.Email.To, c.Email.TLSMode); err != nil {
+		if _, err := notify.FromEmailConfig(c.Email.Mode, c.Email.Host, c.Email.Port, c.Email.Username, c.Email.Password, c.Email.From, c.Email.To, c.Email.TLSMode); err != nil {
 			return err
 		}
 		return c.Validate()
@@ -514,7 +514,7 @@ func (s *Server) adminNotify(w http.ResponseWriter, r *http.Request) {
 // operator sees both the relay check and the delivery in one place.
 func (s *Server) adminNotifyTest(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Config()
-	n, err := notify.FromEmailConfig(cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
+	n, err := notify.FromEmailConfig(cfg.Email.Mode, cfg.Email.Host, cfg.Email.Port, cfg.Email.Username, cfg.Email.Password, cfg.Email.From, cfg.Email.To, cfg.Email.TLSMode)
 	if err != nil {
 		s.adminHome(w, r, "Notification check failed: "+err.Error(), "bad")
 		return

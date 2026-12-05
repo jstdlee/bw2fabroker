@@ -58,13 +58,15 @@ type AgentAPI struct {
 
 // Email is the SMTP relay for approval notifications. All six fields empty = off.
 type Email struct {
+	Mode     string `toml:"mode"` // "", "smtp", or "resend"
 	Host     string `toml:"host"`
 	Port     int    `toml:"port"`
 	Username string `toml:"username"`
-	Password string `toml:"password"`
+	Password string `toml:"password"` // SMTP credential, or the API key in resend mode
 	From     string `toml:"from"`
 	To       string `toml:"to"`       // comma-separated recipients
-	TLSMode  string `toml:"tls_mode"` // "", "tls", "starttls", "none"
+	TLSMode  string `toml:"tls_mode"` // "", "tls", "starttls", or "none"
+	APIURL   string `toml:"api_url"`  // resend mode endpoint; empty means the public one
 }
 
 // Tailscale settings.

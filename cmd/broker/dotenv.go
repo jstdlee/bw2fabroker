@@ -34,6 +34,12 @@ BROKER_EMAIL_TO=you@example.com
 # Optional relay encryption: tls (implicit, port 465), starttls, or none.
 # Empty means automatic: implicit TLS on 465, STARTTLS everywhere else.
 # BROKER_EMAIL_TLS_MODE=
+# Or send through the Resend HTTPS API instead of SMTP: mode=resend turns
+# PASSWORD into the API key and ignores host, port, username, and tls_mode.
+# The API silently drops some SMTP submissions, so prefer resend with Resend.
+# BROKER_EMAIL_MODE=resend
+# Optional endpoint override for resend mode (tests or compatible relays).
+# BROKER_EMAIL_API_URL=https://api.resend.com/emails
 
 # Bitwarden server: Bitwarden cloud, Vaultwarden, or your own self-hosted server.
 BW_SERVER=https://vault.bitwarden.com

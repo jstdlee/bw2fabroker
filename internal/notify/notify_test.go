@@ -10,8 +10,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,7 +257,7 @@ func testEmail(t *testing.T, addr string, tlsMode string, rootCAs *x509.CertPool
 }
 
 func TestFromEmailConfig(t *testing.T) {
-	if n, err := FromEmailConfig("", 0, "", "", "", "", ""); err != nil || n != nil {
+	if n, err := FromEmailConfig("", "", 0, "", "", "", "", ""); err != nil || n != nil {
 		t.Fatalf("empty config: %v %v", n, err)
 	}
 	partial := []struct {
@@ -269,7 +273,7 @@ func TestFromEmailConfig(t *testing.T) {
 		{"smtp.example.com", 465, "", "", "", "a@b"},
 	}
 	for _, c := range partial {
-		_, err := FromEmailConfig(c.host, c.port, c.user, c.pass, c.from, c.to, "")
+		_, err := FromEmailConfig("", c.host, c.port, c.user, c.pass, c.from, c.to, "")
 		if err == nil {
 			t.Errorf("partial config %+v accepted", c)
 			continue
@@ -289,11 +293,11 @@ func TestFromEmailConfig(t *testing.T) {
 		}
 	}
 	// username and password are an optional pair for relays that ask for auth.
-	n, err := FromEmailConfig("smtp.example.com", 465, "", "", "a@b", "a@b,c@d", "none")
+	n, err := FromEmailConfig("", "smtp.example.com", 465, "", "", "a@b", "a@b,c@d", "none")
 	if err != nil || n == nil || n.Host != "smtp.example.com" || n.Port != 465 {
 		t.Fatalf("passwordless relay rejected: %v %v", n, err)
 	}
-	n, err = FromEmailConfig("smtp.example.com", 465, "u", "pw", "a@b", "a@b,c@d", "none")
+	n, err = FromEmailConfig("", "smtp.example.com", 465, "u", "pw", "a@b", "a@b,c@d", "none")
 	if err != nil || n == nil || n.Host != "smtp.example.com" || n.Port != 465 {
 		t.Fatalf("full config: %v %v", n, err)
 	}
@@ -531,5 +535,103 @@ func TestProbe(t *testing.T) {
 	cancel()
 	if err := e.Send(ctx, Message{Body: "x"}); err == nil {
 		t.Fatal("a cancelled context still sent")
+	}
+}
+
+func TestNewResendEmail(t *testing.T) {
+	if _, err := NewResendEmail("", "a@b", "a@b", ""); err == nil || !strings.Contains(err.Error(), "API key") {
+		t.Fatalf("missing key: %v", err)
+	}
+	if _, err := NewResendEmail("key", "not-an-address", "a@b", ""); err == nil {
+		t.Fatal("bad from accepted")
+	}
+	if _, err := NewResendEmail("key", "a@b", "a@b", "ftp://x"); err == nil {
+		t.Fatal("bad api url accepted")
+	}
+	n, err := NewResendEmail("key", " a@b ", "a@b,c@d", "https://relay.example/send")
+	if err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	if n.Mode != modeResend || n.APIURL != "https://relay.example/send" {
+		t.Fatalf("mode/url: %+v", n)
+	}
+	n, _ = NewResendEmail("key", "a@b", "a@b", "")
+	if n.APIURL != defaultResendAPIURL {
+		t.Fatalf("default api url: %q", n.APIURL)
+	}
+}
+
+func TestResendSend(t *testing.T) {
+	var got struct {
+		From    string   `json:"from"`
+		To      []string `json:"to"`
+		Subject string   `json:"subject"`
+		Text    string   `json:"text"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/emails" || r.Method != http.MethodPost {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer key-123" {
+			t.Errorf("auth %q", r.Header.Get("Authorization"))
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		fmt.Fprint(w, `{"id":"abc"}`)
+	}))
+	defer srv.Close()
+	n, err := NewResendEmail("key-123", "broker@example.com", "a@b , c@d", srv.URL+"/emails")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	msg := Message{Title: "Approve: item / field", Body: "line one", Click: "http://x/approve"}
+	if err := n.Send(context.Background(), msg); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if got.From != "broker@example.com" || len(got.To) != 2 || got.To[0] != "a@b" || got.To[1] != "c@d" {
+		t.Fatalf("envelope: %+v", got)
+	}
+	if got.Subject != "Approve: item / field" {
+		t.Fatalf("subject %q", got.Subject)
+	}
+	want := "line one\n\nOpen the approval page:\nhttp://x/approve"
+	if got.Text != want {
+		t.Fatalf("text %q, want %q", got.Text, want)
+	}
+}
+
+func TestResendSendError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"name":"validation_error"}`)
+	}))
+	defer srv.Close()
+	n, _ := NewResendEmail("key", "a@b", "a@b", srv.URL)
+	err := n.Send(context.Background(), Message{Title: "t"})
+	if err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "validation_error") {
+		t.Fatalf("error %v", err)
+	}
+}
+
+func TestFromEmailConfigResend(t *testing.T) {
+	if n, err := FromEmailConfig("resend", "", 0, "", "", "", "", ""); err != nil || n != nil {
+		t.Fatalf("empty resend config: %v %v", n, err)
+	}
+	_, err := FromEmailConfig("resend", "", 0, "", "", "a@b", "a@b", "")
+	if err == nil || !strings.Contains(err.Error(), "password") {
+		t.Fatalf("missing key error: %v", err)
+	}
+	n, err := FromEmailConfig("resend", "", 0, "", "key", "a@b", "a@b,c@d", "")
+	if err != nil || n == nil || n.Mode != modeResend || n.Host != "" {
+		t.Fatalf("resend config: %v %v", n, err)
+	}
+}
+
+func TestResendProbe(t *testing.T) {
+	// http endpoint: a plain TCP dial must succeed against the test server.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	n, _ := NewResendEmail("key", "a@b", "a@b", srv.URL)
+	if err := n.Probe(context.Background()); err != nil {
+		t.Fatalf("probe http: %v", err)
 	}
 }

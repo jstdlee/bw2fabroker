@@ -111,11 +111,13 @@ Docker with its own Tailscale sidecar: [deploy/docker/README.md](deploy/docker/R
 ### What you need
 
 - Tailscale on the broker host and on your phone. The broker checks that Tailscale is installed and connected when the approval page binds a tailnet address.
-- Optional: an SMTP relay for the approval mail — a mail provider or your own relay. Without it the
-  broker still runs; approval links then go to the broker log and the admin panel. The relay must be
-  named by host (no URL, no IP literal), and an empty TLS mode means implicit TLS on port 465 and
-  mandatory STARTTLS everywhere else; plaintext is only used when you set `BROKER_EMAIL_TLS_MODE=none`
-  explicitly, as the LAN-relay escape hatch.
+- Optional: a channel for the approval mail — an SMTP relay or, with `BROKER_EMAIL_MODE=resend`, the
+  Resend HTTPS API (the password then is the API key). Without it the broker still runs; approval
+  links then go to the broker log and the admin panel. In SMTP mode the relay must be named by host
+  (no URL, no IP literal), and an empty TLS mode means implicit TLS on port 465 and mandatory
+  STARTTLS everywhere else; plaintext is only used when you set `BROKER_EMAIL_TLS_MODE=none`
+  explicitly, as the LAN-relay escape hatch. With Resend prefer the resend mode: its SMTP
+  ingestion can accept a submission and then silently drop it.
 - A Bitwarden server: Bitwarden cloud, Vaultwarden, or Bitwarden's own self-hosted server. See [Self-hosted Bitwarden](#self-hosted-bitwarden).
 - A separate Bitwarden account for agents, with agent-safe items in one organization collection.
 
@@ -125,12 +127,14 @@ The only credential file is `.env` at the repository root. Compose injects it in
 ```sh
 BROKER_APPROVAL_PASSWORD=…        # the password you type on the phone
 BROKER_ADMIN_TOKEN=…              # the key for the loopback panel
+BROKER_EMAIL_MODE=smtp             # or resend: PASSWORD becomes the API key
 BROKER_EMAIL_HOST=smtp.example.com
 BROKER_EMAIL_PORT=465
 BROKER_EMAIL_USERNAME=you@example.com
-BROKER_EMAIL_PASSWORD=…           # the relay password; or BROKER_EMAIL_PASSWORD_FILE
+BROKER_EMAIL_PASSWORD=…           # the relay password, or the API key in resend mode; or BROKER_EMAIL_PASSWORD_FILE
 BROKER_EMAIL_FROM=broker@example.com
 BROKER_EMAIL_TO=you@example.com   # comma-separated recipients
+# BROKER_EMAIL_API_URL=…           # resend mode endpoint override (tests, compatible relays)
 BW_SERVER=https://vault.bitwarden.com
 BW_CLIENTID=user.…                # agents account API key; start logs in with it
 BW_CLIENTSECRET=…
