@@ -6,8 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jstdlee/bw2fabroker/internal/contract"
 )
@@ -195,6 +198,7 @@ func TestToolsList(t *testing.T) {
 func TestRequestFieldApproved(t *testing.T) {
 	f := newFake()
 	s := New(f, "dev")
+	defer s.WipeSecrets()
 	tr := toolResult(t, s, "request_field", map[string]any{
 		"item": "staging-db", "field": "password", "reason": "migrate",
 	})
@@ -202,12 +206,30 @@ func TestRequestFieldApproved(t *testing.T) {
 		t.Fatalf("isError: %v", tr["isError"])
 	}
 	text := toolBlockText(t, tr)
-	var got contract.Response
+	if strings.Contains(text, "s3cr3t-value") {
+		t.Fatalf("approved result carried the value: %s", text)
+	}
+	var got struct {
+		RequestID string `json:"request_id"`
+		Status    string `json:"status"`
+		Code      string `json:"code"`
+		ValueFile string `json:"value_file"`
+	}
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatalf("tool text %q: %v", text, err)
 	}
-	if got.Status != contract.StatusApproved || got.Value == nil || *got.Value != "s3cr3t-value" {
+	if got.Status != contract.StatusApproved || got.ValueFile == "" {
 		t.Fatalf("contract: %+v", got)
+	}
+	b, err := os.ReadFile(got.ValueFile)
+	if err != nil {
+		t.Fatalf("secret file: %v", err)
+	}
+	if string(b) != "s3cr3t-value" {
+		t.Fatalf("secret file content %q", b)
+	}
+	if st, err := os.Stat(got.ValueFile); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("secret file mode: %v %v", st, err)
 	}
 	if len(f.fetched) != 1 || f.fetched[0] != "staging-db/password/migrate" {
 		t.Fatalf("fetched: %v", f.fetched)
@@ -246,7 +268,7 @@ func TestRequestFieldDescription(t *testing.T) {
 			continue
 		}
 		d, _ := tool["description"].(string)
-		for _, want := range []string{"Blocks", "expires", "exactly once"} {
+		for _, want := range []string{"Blocks", "expires", "value_file", "0600"} {
 			if !strings.Contains(d, want) {
 				t.Fatalf("description %q misses %q", d, want)
 			}
@@ -586,5 +608,33 @@ func TestRequestFieldArgValidation(t *testing.T) {
 				t.Fatalf("fetch must not run: %v", f.fetched)
 			}
 		})
+	}
+}
+
+func TestSecretStoreSweep(t *testing.T) {
+	s := New(newFake(), "dev")
+	defer s.WipeSecrets()
+	st := s.secrets
+	if st == nil {
+		t.Fatal("no secret store")
+	}
+	path, err := st.Put("r_abcdefghijk", "old-value")
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	fresh := filepath.Join(st.dir, "fresh.secret")
+	if err := os.WriteFile(fresh, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * secretFileTTL)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	st.sweep()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired secret still present: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh secret removed: %v", err)
 	}
 }

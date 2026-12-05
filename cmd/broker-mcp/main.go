@@ -75,7 +75,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	srv := mcpserver.New(c, version)
-	if err := srv.ServeStdio(context.Background(), stdin, stdout); err != nil && !errors.Is(err, io.EOF) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.Janitor(ctx)
+	defer srv.WipeSecrets()
+	if err := srv.ServeStdio(ctx, stdin, stdout); err != nil && !errors.Is(err, io.EOF) {
 		fmt.Fprintln(stderr, "broker-mcp:", err)
 		return 1
 	}

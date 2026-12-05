@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -97,8 +98,21 @@ func TestServe(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[4]), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Result.IsError || len(got.Result.Content) != 1 || !strings.Contains(got.Result.Content[0].Text, secret) {
+	if got.Result.IsError || len(got.Result.Content) != 1 {
 		t.Fatalf("request: %s", lines[4])
+	}
+	if strings.Contains(got.Result.Content[0].Text, secret) {
+		t.Fatalf("result leaked the value: %s", lines[4])
+	}
+	var vf struct {
+		ValueFile string `json:"value_file"`
+	}
+	if err := json.Unmarshal([]byte(got.Result.Content[0].Text), &vf); err != nil || vf.ValueFile == "" {
+		t.Fatalf("no value_file: %s", lines[4])
+	}
+	b, err := os.ReadFile(vf.ValueFile)
+	if err != nil || string(b) != secret {
+		t.Fatalf("secret file: %v %s", err, b)
 	}
 	if !strings.Contains(lines[5], "POST /v1/requests") {
 		t.Fatalf("resource: %s", lines[5])
