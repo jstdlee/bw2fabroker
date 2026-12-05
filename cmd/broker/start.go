@@ -149,9 +149,17 @@ func cmdStart(args []string) error {
 	err = openVault(vctx, bw, os.Getenv)
 	vcancel()
 	if err != nil {
-		return err
+		// A locked or logged-out vault is an operator problem, not a startup
+		// failure: the process keeps serving so the operator can run
+		// `broker unlock` (or use the admin panel) instead of a restart loop.
+		// Requests are refused with code locked until the vault is unlocked.
+		log.Warn("starting with the vault locked; approvals wait for an unlock",
+			slog.String("error", err.Error()),
+			slog.String("hint", "run `broker unlock` on this host, or unlock from the admin panel"))
+		log.Info("audit", slog.String("event", "vault_locked_boot"), slog.String("cause", err.Error()))
+	} else {
+		log.Info("audit", slog.String("event", "vault_unlocked"))
 	}
-	log.Info("audit", slog.String("event", "vault_unlocked"))
 	srv := api.New(holder.Get, bw, notifier, linker, log)
 	srv.Version = version
 	srv.Tailscale = ts

@@ -98,7 +98,7 @@ docker compose -f deploy/gpd/compose.yml up -d
 docker exec bw2fabroker broker doctor
 ```
 
-`broker start` uses the variables Compose injected. When `BW_CLIENTID`, `BW_CLIENTSECRET`, and `BW_MASTER_PASSWORD` are set, it logs in and unlocks. No separate unlock step.
+`broker start` uses the variables Compose injected. When `BW_CLIENTID`, `BW_CLIENTSECRET`, and `BW_MASTER_PASSWORD` are set, it logs in and unlocks. With no credentials, it starts anyway and keeps the vault locked: approvals are refused with `locked` until you run `docker exec -it bw2fabroker broker unlock` and type the master password once (hidden input, nothing is stored — a restart locks it again). The admin panel's Unlock form does the same.
 
 `broker login`, `broker unlock`, `broker lock`, `broker restart`, `broker status`, and `broker doctor` are the operator commands. Restart exits the process; Compose starts it again.
 
