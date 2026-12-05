@@ -121,10 +121,12 @@ func validEmailHost(host string) bool {
 }
 
 // FromEmailConfig is NewEmail for a deployment where notifications are optional.
-// All six settings empty returns a nil client: the broker runs, and approval links
-// go to the log and the admin panel. A partly filled set is an error naming what
-// is missing rather than a silent downgrade. The caller must not put this nil
-// *Email into a Notifier interface.
+// Every required setting empty returns a nil client: the broker runs, and approval
+// links go to the log and the admin panel. Host, port, from, and to are required
+// together; username and password are an optional pair for relays that ask for
+// auth — one without the other is an error, and a partly filled required set is
+// an error naming what is missing rather than a silent downgrade. The caller must
+// not put this nil *Email into a Notifier interface.
 func FromEmailConfig(host string, port int, username, password, from, to, tlsMode string) (*Email, error) {
 	have := map[string]bool{}
 	if strings.TrimSpace(host) != "" {
@@ -133,10 +135,12 @@ func FromEmailConfig(host string, port int, username, password, from, to, tlsMod
 	if port != 0 {
 		have["port"] = true
 	}
-	if strings.TrimSpace(username) != "" {
+	hasUser := strings.TrimSpace(username) != ""
+	hasPass := strings.TrimSpace(password) != ""
+	if hasUser {
 		have["username"] = true
 	}
-	if strings.TrimSpace(password) != "" {
+	if hasPass {
 		have["password"] = true
 	}
 	if strings.TrimSpace(from) != "" {
@@ -145,19 +149,21 @@ func FromEmailConfig(host string, port int, username, password, from, to, tlsMod
 	if strings.TrimSpace(to) != "" {
 		have["to"] = true
 	}
-	switch len(have) {
-	case 0:
+	switch {
+	case len(have) == 0:
 		return nil, nil
-	case 6:
+	case hasUser != hasPass:
+		return nil, errors.New("email auth needs username and password together; leave both empty for a relay without authentication")
+	case have["host"] && have["port"] && have["from"] && have["to"]:
 		return NewEmail(host, port, username, password, from, to, tlsMode)
 	default:
 		var missing []string
-		for _, name := range []string{"host", "port", "username", "password", "from", "to"} {
+		for _, name := range []string{"host", "port", "from", "to"} {
 			if !have[name] {
 				missing = append(missing, name)
 			}
 		}
-		return nil, fmt.Errorf("email needs host, port, username, password, from, and to together; missing %s; leave all six empty to run without notifications", strings.Join(missing, ", "))
+		return nil, fmt.Errorf("email needs host, port, from, and to together; missing %s; leave all of them empty to run without notifications", strings.Join(missing, ", "))
 	}
 }
 

@@ -274,14 +274,26 @@ func TestFromEmailConfig(t *testing.T) {
 			t.Errorf("partial config %+v accepted", c)
 			continue
 		}
-		if !strings.Contains(err.Error(), "leave all six empty") {
+		// A one-sided auth credential is its own error; a missing required field is named.
+		if (c.user == "") != (c.pass == "") {
+			if !strings.Contains(err.Error(), "username and password together") {
+				t.Errorf("partial config %+v: %v", c, err)
+			}
+			continue
+		}
+		if !strings.Contains(err.Error(), "leave all of them empty") {
 			t.Errorf("partial config %+v: %v", c, err)
 		}
-		if c.host != "" && !strings.Contains(err.Error(), "missing") {
+		if !strings.Contains(err.Error(), "missing") {
 			t.Errorf("error does not name what is missing: %v", err)
 		}
 	}
-	n, err := FromEmailConfig("smtp.example.com", 465, "u", "pw", "a@b", "a@b,c@d", "none")
+	// username and password are an optional pair for relays that ask for auth.
+	n, err := FromEmailConfig("smtp.example.com", 465, "", "", "a@b", "a@b,c@d", "none")
+	if err != nil || n == nil || n.Host != "smtp.example.com" || n.Port != 465 {
+		t.Fatalf("passwordless relay rejected: %v %v", n, err)
+	}
+	n, err = FromEmailConfig("smtp.example.com", 465, "u", "pw", "a@b", "a@b,c@d", "none")
 	if err != nil || n == nil || n.Host != "smtp.example.com" || n.Port != 465 {
 		t.Fatalf("full config: %v %v", n, err)
 	}

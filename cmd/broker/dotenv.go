@@ -21,12 +21,14 @@ BROKER_APPROVAL_PASSWORD=
 # The key for the loopback admin panel.
 BROKER_ADMIN_TOKEN=
 
-# Your SMTP relay for approval email. All six names empty = no notifications;
-# approval links then go to the log and the admin panel.
+# Your SMTP relay for approval email. Host, port, from, and to are required
+# together; all of them empty = no notifications, and approval links then go to
+# the log and the admin panel. Username and password are an optional pair: fill
+# both when the relay asks for auth, clear both when it does not.
 BROKER_EMAIL_HOST=smtp.example.com
 BROKER_EMAIL_PORT=465
 BROKER_EMAIL_USERNAME=you@example.com
-BROKER_EMAIL_PASSWORD=
+BROKER_EMAIL_PASSWORD=relay-password
 BROKER_EMAIL_FROM=broker@example.com
 BROKER_EMAIL_TO=you@example.com
 # Optional relay encryption: tls (implicit, port 465), starttls, or none.

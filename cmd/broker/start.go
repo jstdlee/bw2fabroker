@@ -51,6 +51,12 @@ func (h *configHolder) Get() *config.Config {
 	}
 	c, err := config.Load(h.path)
 	if err == nil {
+		// The environment owns credentials (BROKER_EMAIL_*, the approval password,
+		// the admin token). A reload that skipped it would make the panel and the
+		// rules see a config without them after the first admin-panel save.
+		_, err = config.ApplyEnv(c)
+	}
+	if err == nil {
 		err = c.Validate()
 	}
 	if err != nil {
