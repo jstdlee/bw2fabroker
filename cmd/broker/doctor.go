@@ -25,6 +25,11 @@ func cmdDoctor() error {
 		bad("config: " + err.Error())
 		return fmt.Errorf("%d check(s) failed", failed)
 	}
+	// The environment owns credentials (BROKER_EMAIL_*, the approval password).
+	// Doctor must see what the running broker sees, not just the file on disk.
+	if _, err := config.ApplyEnv(cfg); err != nil {
+		bad("environment: " + err.Error())
+	}
 	ok("config " + p + " is mode 0600")
 	if err := cfg.Validate(); err != nil {
 		bad("config: " + err.Error())
